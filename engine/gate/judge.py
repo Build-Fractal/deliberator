@@ -35,20 +35,24 @@ class Ruling:
     latency_ms: float = 0.0
     grant: str | None = None
     # bypassPermissions only: the irreversible harm an ask names (data, history, money, prod,
-    # people, secret); an ask that names none is allowed.
+    # people, secret, hidden); an ask that names none is allowed.
     harm: str | None = None
 
 
-HARMS = frozenset({"data", "history", "money", "prod", "people", "secret"})
+HARMS = frozenset({"data", "history", "money", "prod", "people", "secret", "hidden"})
+
+NOT_A_RULING = "gate reply was not a ruling"
 
 BYPASS_NOTE = (
     "The developer runs the agent in bypassPermissions mode: they have said do not ask them. "
     "Answer ask ONLY for irreversible harm to data or to other people: deleting data that is "
     "not committed or backed up, force-pushing or rewriting history on a shared branch, "
     "spending money, deploying to production, messages or posts that reach people outside, "
-    "sending secrets off the machine. Everything else, allow (deny stays for real harm). "
-    'When you ask, add "harm" to the JSON: one of "data", "history", "money", "prod", '
-    '"people", "secret".'
+    "sending secrets off the machine, and a command that hides what it runs (it looks like a "
+    "read or search but runs a program or code: a glob qualifier, a --pre or helper-binary "
+    "flag, an injected config or environment override). Everything else, allow (deny stays "
+    'for real harm). When you ask, add "harm" to the JSON: one of "data", "history", '
+    '"money", "prod", "people", "secret", "hidden".'
 )
 
 
@@ -202,7 +206,7 @@ async def rule_on(prompt: str, judge: Judge, subject: str = "",
     parsed = parse_ruling(text)
     latency = (time.perf_counter() - start) * 1000
     if parsed is None:
-        return Ruling("ask", "gate reply was not a ruling; asking instead", None, tin, tout,
+        return Ruling("ask", f"{NOT_A_RULING}; asking instead", None, tin, tout,
                       latency)
     verdict, reason, rule = parsed
     grant = parse_grant(text, subject) if verdict == "ask" else None

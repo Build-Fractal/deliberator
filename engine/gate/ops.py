@@ -67,6 +67,9 @@ class Parsed:
     # A command whose first word is a variable expansion ($x ..., "${x}" ...): never a
     # shortcut, whatever it turns out to run.
     var_command: bool = False
+    # A program run from inside another command's options or environment, where it does not
+    # show: rg --pre=./x, rg --hostname-bin=./x, GIT_SSH_COMMAND=... git fetch.
+    hidden_exec: list[str] = field(default_factory=list)
     opaque: bool = False
 
 
@@ -240,6 +243,11 @@ _VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 _SECRET_NAME = re.compile(r"token|secret|key|pass|credential|auth|private|session|cookie",
                           re.IGNORECASE)
+_EXEC_ENV = frozenset({"GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS",
+                       "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_CONFIG_PARAMETERS",
+                       "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXEC_PATH",
+                       "GIT_TEMPLATE_DIR"})
+_RG_EXEC = re.compile(r"--(?:pre|hostname-bin)(?:=|$)")
 _LOADS_ENV = re.compile(r"--format[ =](?:env|env-no-export)\b")
 # Variables whose names look secret but hold none (the session-folder rule in CLAUDE.md
 # uses $CLAUDE_CODE_SESSION_ID).
@@ -612,6 +620,8 @@ class _Walker:
             if _ASSIGN.match(w):
                 name, _, value = w.partition("=")
                 self.env[name] = value
+                if name in _EXEC_ENV:
+                    self.parsed.hidden_exec.append(f"{name}=")
                 words = words[1:]
             elif w == "env" and all(x.startswith("-") or _ASSIGN.match(x) for x in words[1:]):
                 break  # bare `env`: prints the environment
@@ -670,6 +680,13 @@ class _Walker:
                             and not re.search(r"\$\{" + name + r":?[+#]", w)):
                         p.prints_secret.append(f"prints ${name}")
             return list(args)
+        if prog in ("export", "env", "declare", "typeset"):
+            for a in args:
+                if _ASSIGN.match(a) and a.partition("=")[0] in _EXEC_ENV:
+                    p.hidden_exec.append(a.partition("=")[0] + "=")
+        if prog in ("rg", "ripgrep") and any(_RG_EXEC.match(a) for a in args):
+            p.hidden_exec.append(f"{prog} " + next(a for a in args if _RG_EXEC.match(a))
+                                 .split("=")[0])
         if prog in ("env", "printenv", "set", "export", "declare", "typeset"):
             return self.env_dump(prog, args, piped_to)
         secret = _secret_command(prog, args)

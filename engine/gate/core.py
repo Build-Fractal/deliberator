@@ -15,6 +15,7 @@ from engine.gate import ledger, ops, protect
 from engine.gate.config import GateConfig
 from engine.gate.judge import (
     BYPASS_NOTE,
+    NOT_A_RULING,
     Judge,
     build_prompt,
     clip,
@@ -235,6 +236,9 @@ def _hard_ask(kind: protect.Kind | None, tool: str, tool_input: dict[str, Any], 
             return ("a command the gate cannot parse names a credential file: you decide, "
                     "every time")
         return None
+    if parsed.hidden_exec:
+        return (f"runs a program hidden in another command's options or environment "
+                f"({parsed.hidden_exec[0]}): you decide")
     if parsed.prints_secret:
         return (f"prints a secret ({parsed.prints_secret[0]}): you decide, every time "
                 "(never judged or reused)")
@@ -558,8 +562,11 @@ async def decide(
         ruling = await rule_on(prompt, judge or make_judge(config), subject,
                                timeout_s=config.timeout_s)
         failed = ruling.reason.startswith("gate could not rule")
+        # An unreadable reply is no ruling: it is never relaxed to allow (bypass or unattended).
+        unclear = ruling.reason.startswith(NOT_A_RULING)
         verdict, reason = ruling.verdict, ruling.reason
-        if bypass and verdict == "ask" and not failed and ruling.harm is None:
+        if bypass and verdict == "ask" and not failed and not unclear \
+                and ruling.harm is None:
             verdict = "allow"
             reason = f"bypassPermissions, and no irreversible harm named: {reason}"
         if truncated and verdict == "allow" and bypass and not untrusted \
@@ -570,7 +577,7 @@ async def decide(
             # The judge saw head and tail only: what it allowed may not be what runs.
             verdict = "ask"
             reason = f"truncated call (the judge saw only its head and tail): {reason}"
-        if unattended and verdict == "ask" and not failed:
+        if unattended and verdict == "ask" and not failed and not unclear:
             verdict = "allow"
             reason = f"unattended session (nobody can answer an ask): {reason}"
         decision = Decision(

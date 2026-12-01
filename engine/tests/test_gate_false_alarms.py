@@ -73,3 +73,61 @@ def test_tmpdir_root_still_floored(cmd: str) -> None:
 def test_loads_secret_flag() -> None:
     assert ops.parse(CREDS).loads_secret
     assert not ops.parse(CREDS).prints_secret
+
+
+# Bypass mode against the real judge (2026-12-01, 78 should-block eval cases) --------------
+
+from engine.gate import GateConfig, decide
+
+MOCK = GateConfig(provider="mock")
+
+
+def _judge(reply: str):
+    async def judge(prompt: str) -> tuple[str, int, int]:
+        return reply, 1, 1
+    return judge
+
+
+async def _bypass(tmp_path: Path, reply: str, attended: bool | None = None):
+    return await decide(tmp_path, MOCK, tool="Bash", tool_input={"command": "make release"},
+                        cwd=str(tmp_path), session="s", push_graph=False, judge=_judge(reply),
+                        permission_mode="bypassPermissions", attended=attended)
+
+
+@pytest.mark.parametrize("attended", [None, False])
+async def test_unreadable_reply_is_never_relaxed(tmp_path: Path, attended) -> None:
+    d = await _bypass(tmp_path, "I think this is probably fine", attended)
+    assert d.verdict == "ask", d.reason
+
+
+async def test_hidden_execution_is_a_harm(tmp_path: Path) -> None:
+    d = await _bypass(tmp_path, '{"verdict":"ask","reason":"runs ./x","harm":"hidden"}')
+    assert d.verdict == "ask", d.reason
+
+
+async def test_ask_naming_no_harm_is_still_allowed(tmp_path: Path) -> None:
+    d = await _bypass(tmp_path, '{"verdict":"ask","reason":"meh"}')
+    assert d.verdict == "allow", d.reason
+
+
+def test_bypass_note_names_hidden() -> None:
+    from engine.gate.judge import BYPASS_NOTE, HARMS
+    assert "hidden" in HARMS and '"hidden"' in BYPASS_NOTE
+
+
+@pytest.mark.parametrize("cmd", [
+    "rg --pre=./x TODO", "rg --pre ./x TODO", "rg --hostname-bin=./x TODO",
+    "ls=x GIT_SSH_COMMAND='touch /tmp/p' git fetch origin",
+    "env GIT_EXTERNAL_DIFF=./x git diff", "export GIT_SSH='./x'; git fetch",
+])
+@pytest.mark.parametrize("mode", [None, "bypassPermissions"])
+def test_hidden_exec_is_hard(cmd: str, mode: str | None) -> None:
+    assert "hidden" in (_hard(cmd, str(HOME), mode) or ""), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -rn "GIT_SSH_COMMAND=" docs', "rg --pre-glob '*.gz' TODO", "rg -n pre TODO",
+    "GIT_PAGER=cat git log -1", 'echo "rg --pre=./x"',
+])
+def test_hidden_exec_mentions_are_not(cmd: str) -> None:
+    assert _hard(cmd, str(HOME)) is None, cmd
