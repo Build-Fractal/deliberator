@@ -167,6 +167,10 @@ def path_kind(raw: str, cwd: str = "", extra: Iterable[str | Path] = ()) -> Kind
     """Which kind of protected path `raw` is (the most sensitive that applies), or None."""
     extra = list(extra)
     paths = _norm(raw, cwd)
+    if paths and all(_fold(p) == _fold(_home() / ".aws" / "config") for p in paths):
+        # Profiles, regions and SSO settings, not keys (those live in ~/.aws/credentials and
+        # the SSO cache). It can name a credential_process, so writes stay protected.
+        return "config"
     best: Kind | None = None
 
     def bump(kind: Kind) -> None:

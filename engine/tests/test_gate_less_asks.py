@@ -339,7 +339,13 @@ FLOOR_ASK = [
 @pytest.mark.parametrize("cmd", FLOOR_ASK)
 @pytest.mark.parametrize("mode", [None, BYPASS])
 async def test_recursive_deletes_outside_the_agent_space_are_hard_asks(tmp_path: Path,
-                                                                       cmd: str, mode) -> None:
+                                                                       cmd: str, mode,
+                                                                       monkeypatch) -> None:
+    import re
+
+    from engine.gate import core
+    # tmp_path is under $TMPDIR, which is agent space: stand in for a repo elsewhere.
+    monkeypatch.setattr(core, "_USER_TMP", re.compile(r"(?!)"))
     repo = _repo(tmp_path / "repo")
     calls: list[str] = []
     d = await _call(tmp_path, "Bash", {"command": cmd.replace("{repo}", str(repo))}, cwd=repo,

@@ -254,7 +254,7 @@ def _hard_ask(kind: protect.Kind | None, tool: str, tool_input: dict[str, Any], 
                         "decide, every time (never judged or reused)")
         elif k == "config" and op.role == "write" and not bypass:
             return f"writes protected config ({redact(op.word)}): you decide"
-    if loads_secrets and parsed.prints_env:
+    if (loads_secrets or parsed.loads_secret) and parsed.prints_env:
         return "loads a credential file and prints the environment: you decide, every time"
     if parsed.git_config_writes and not bypass:
         if "credential" in parsed.git_config_writes:
@@ -283,6 +283,7 @@ _BUILD_DIRS = frozenset({"node_modules", ".venv", "venv", "target", "dist", "bui
                          ".turbo", ".parcel-cache", ".tox", ".nox", ".gradle", ".svelte-kit",
                          "coverage", ".coverage", "htmlcov", ".eggs", ".astro", ".vite",
                          ".angular", ".nuxt", ".output"})
+_USER_TMP = re.compile(r"^/(?:private/)?var/folders/[^/]+/[^/]+/t/[^/]+")
 _UNRESOLVED = re.compile(r"\$|[*?\[{]")
 
 
@@ -291,8 +292,8 @@ def _fold(p: str) -> str:
 
 
 def _agent_space(path: str, session_cwd: str) -> bool:
-    """The session's repo or worktree (not its root), ~/code/scratch/*, /tmp/*, the session
-    scratchpad, and build or cache folders."""
+    """The session's repo or worktree (not its root), ~/code/scratch/*, /tmp/*, $TMPDIR/*, the
+    session scratchpad, and build or cache folders."""
     parts = Path(path).parts
     if _BUILD_DIRS & set(parts) or ".cache" in parts[:-1] or ".scratch" in parts[:-1]:
         return True
@@ -304,6 +305,8 @@ def _agent_space(path: str, session_cwd: str) -> bool:
         if repo is not None and not _not_a_project(repo.resolve()):
             roots += [str(repo), str(repo.resolve())]
     fp = _fold(path)
+    if _USER_TMP.match(fp):
+        return True  # inside $TMPDIR (/var/folders/<x>/<y>/T/), never the folder itself
     return any(fp.startswith(_fold(r) + "/") for r in roots)
 
 
