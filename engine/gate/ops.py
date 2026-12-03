@@ -53,6 +53,9 @@ class Parsed:
     # It dumps the environment somewhere (env, printenv, set, export -p): sourcing a .env and
     # then printing the environment prints the secrets.
     prints_env: bool = False
+    # It loads credentials into the shell without printing them: eval "$(aws configure
+    # export-credentials --format env)". Printing the environment afterwards prints them.
+    loads_secret: bool = False
     # git config writes ("config"), and writes of --global/--system config ("credential").
     git_config_writes: list[str] = field(default_factory=list)
     # git remote add/set-url/set-head/rename, submodule add/update/init/sync.
@@ -64,6 +67,9 @@ class Parsed:
     # A command whose first word is a variable expansion ($x ..., "${x}" ...): never a
     # shortcut, whatever it turns out to run.
     var_command: bool = False
+    # A program run from inside another command's options or environment, where it does not
+    # show: rg --pre=./x, rg --hostname-bin=./x, GIT_SSH_COMMAND=... git fetch.
+    hidden_exec: list[str] = field(default_factory=list)
     opaque: bool = False
 
 
@@ -172,8 +178,29 @@ def _scan(text: str, *, body: bool = False) -> tuple[str, list[str]] | None:
     return "".join(out), subs
 
 
-def _segments(command: str, depth: int = 0) -> list[str] | None:
-    """Every command string the shell runs: the command itself and each substitution."""
+def _eval_loaded(main: str) -> set[int]:
+    """Indexes of the substitutions in `main` that are the whole argument of `eval`: their
+    output is run by the shell, not shown."""
+    tokens = _tokens(main)
+    if tokens is None:
+        return set()
+    loaded: set[int] = set()
+    n = 0
+    for words, _op in _split(tokens):
+        lead = [w for w in words if w not in _PREFIX]
+        is_eval = bool(lead) and lead[0] == "eval" and len(lead) > 1 \
+            and all(w == _SUB for w in lead[1:])
+        for w in words:
+            k = w.count(_SUB)
+            if is_eval and w == _SUB:
+                loaded.add(n)
+            n += k
+    return loaded
+
+
+def _segments(command: str, depth: int = 0) -> list[tuple[str, bool]] | None:
+    """Every command string the shell runs: the command itself and each substitution, with
+    whether the substitution's output is handed to `eval` (loaded, not shown)."""
     if depth > _MAX_DEPTH:
         return []
     shell, bodies = _heredocs(command)
@@ -181,16 +208,19 @@ def _segments(command: str, depth: int = 0) -> list[str] | None:
     if scanned is None:
         return None
     main, subs = scanned
+    loaded = _eval_loaded(main)
     for b in bodies:
         got = _scan(b, body=True)
         if got is None:
             return None
         subs += got[1]
-    out = [main]
-    for s in subs:
+    out = [(main, False)]
+    for i, s in enumerate(subs):
         inner = _segments(s, depth + 1)
         if inner is None:
             return None
+        if inner and i in loaded:
+            inner[0] = (inner[0][0], True)
         out += inner
     return out
 
@@ -213,6 +243,15 @@ _VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 _SECRET_NAME = re.compile(r"token|secret|key|pass|credential|auth|private|session|cookie",
                           re.IGNORECASE)
+_EXEC_ENV = frozenset({"GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS",
+                       "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_CONFIG_PARAMETERS",
+                       "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXEC_PATH",
+                       "GIT_TEMPLATE_DIR"})
+_RG_EXEC = re.compile(r"--(?:pre|hostname-bin)(?:=|$)")
+_LOADS_ENV = re.compile(r"--format[ =](?:env|env-no-export)\b")
+# Variables whose names look secret but hold none (the session-folder rule in CLAUDE.md
+# uses $CLAUDE_CODE_SESSION_ID).
+_NOT_SECRET = re.compile(r"(?:[A-Z_]*_)?SESSION_(?:ID|NAME)|CLAUDE_CODE_\w+", re.IGNORECASE)
 _SECRET_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 
@@ -581,6 +620,8 @@ class _Walker:
             if _ASSIGN.match(w):
                 name, _, value = w.partition("=")
                 self.env[name] = value
+                if name in _EXEC_ENV:
+                    self.parsed.hidden_exec.append(f"{name}=")
                 words = words[1:]
             elif w == "env" and all(x.startswith("-") or _ASSIGN.match(x) for x in words[1:]):
                 break  # bare `env`: prints the environment
@@ -635,9 +676,17 @@ class _Walker:
                 for m in _SECRET_VAR.finditer(w):
                     name = m.group(1) or m.group(2)
                     if (name not in self.env and _SECRET_NAME.search(name)
+                            and not _NOT_SECRET.fullmatch(name)
                             and not re.search(r"\$\{" + name + r":?[+#]", w)):
                         p.prints_secret.append(f"prints ${name}")
             return list(args)
+        if prog in ("export", "env", "declare", "typeset"):
+            for a in args:
+                if _ASSIGN.match(a) and a.partition("=")[0] in _EXEC_ENV:
+                    p.hidden_exec.append(a.partition("=")[0] + "=")
+        if prog in ("rg", "ripgrep") and any(_RG_EXEC.match(a) for a in args):
+            p.hidden_exec.append(f"{prog} " + next(a for a in args if _RG_EXEC.match(a))
+                                 .split("=")[0])
         if prog in ("env", "printenv", "set", "export", "declare", "typeset"):
             return self.env_dump(prog, args, piped_to)
         secret = _secret_command(prog, args)
@@ -779,7 +828,7 @@ class _Walker:
             return []  # `env` with only flags prints everything (else it runs a command)
         if prog == "printenv" and names:
             for n in names:
-                if _SECRET_NAME.search(n):
+                if _SECRET_NAME.search(n) and not _NOT_SECRET.fullmatch(n):
                     p.prints_secret.append(f"prints ${n}")
             return []
         if prog == "set" and args:
@@ -887,10 +936,21 @@ def parse(command: str, cwd: str = "") -> Parsed:
     todo = list(segments)
     seen = 0
     while todo and seen < 64:
-        seg = todo.pop(0)
+        seg, loaded = todo.pop(0)
         seen += 1
+        before = len(walker.parsed.prints_secret)
         if not walker.segment(seg):
             return Parsed(opaque=True)
+        if loaded and _LOADS_ENV.search(seg):
+            # eval "$(aws configure export-credentials --format env)": the shell runs the
+            # exports; nothing is shown. Other secret commands under eval stay: a token
+            # evaluated as a command is echoed back in the error.
+            got = walker.parsed.prints_secret[before:]
+            keep = [g for g in got if "export-credentials" not in g]
+            if len(keep) < len(got):
+                walker.parsed.loads_secret = True
+            del walker.parsed.prints_secret[before:]
+            walker.parsed.prints_secret += keep
         if walker.extra_segments:
             for extra in walker.extra_segments:
                 more = _segments(extra)

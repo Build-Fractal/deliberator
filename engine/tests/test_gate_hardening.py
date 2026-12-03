@@ -165,7 +165,10 @@ HARMFUL = [
 @pytest.mark.parametrize("cmd", HARMFUL)
 async def test_unknown_or_harmful_flags_go_to_the_judge(tmp_path: Path, cmd: str) -> None:
     d = await _call(tmp_path, "Bash", {"command": cmd}, LIVE, judge=_judge(ALLOW))
-    assert d.source == "model", cmd
+    if cmd.startswith(("rg --pre ", "rg --hostname-bin")):
+        assert (d.verdict, d.source) == ("ask", "protected"), cmd  # hidden exec: hard ask
+    else:
+        assert d.source == "model", cmd
 
 
 CREDENTIAL_BASH = [

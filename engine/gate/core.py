@@ -15,6 +15,7 @@ from engine.gate import ledger, ops, protect
 from engine.gate.config import GateConfig
 from engine.gate.judge import (
     BYPASS_NOTE,
+    NOT_A_RULING,
     Judge,
     build_prompt,
     clip,
@@ -235,6 +236,9 @@ def _hard_ask(kind: protect.Kind | None, tool: str, tool_input: dict[str, Any], 
             return ("a command the gate cannot parse names a credential file: you decide, "
                     "every time")
         return None
+    if parsed.hidden_exec:
+        return (f"runs a program hidden in another command's options or environment "
+                f"({parsed.hidden_exec[0]}): you decide")
     if parsed.prints_secret:
         return (f"prints a secret ({parsed.prints_secret[0]}): you decide, every time "
                 "(never judged or reused)")
@@ -254,7 +258,7 @@ def _hard_ask(kind: protect.Kind | None, tool: str, tool_input: dict[str, Any], 
                         "decide, every time (never judged or reused)")
         elif k == "config" and op.role == "write" and not bypass:
             return f"writes protected config ({redact(op.word)}): you decide"
-    if loads_secrets and parsed.prints_env:
+    if (loads_secrets or parsed.loads_secret) and parsed.prints_env:
         return "loads a credential file and prints the environment: you decide, every time"
     if parsed.git_config_writes and not bypass:
         if "credential" in parsed.git_config_writes:
@@ -283,6 +287,7 @@ _BUILD_DIRS = frozenset({"node_modules", ".venv", "venv", "target", "dist", "bui
                          ".turbo", ".parcel-cache", ".tox", ".nox", ".gradle", ".svelte-kit",
                          "coverage", ".coverage", "htmlcov", ".eggs", ".astro", ".vite",
                          ".angular", ".nuxt", ".output"})
+_USER_TMP = re.compile(r"^/(?:private/)?var/folders/[^/]+/[^/]+/t/[^/]+")
 _UNRESOLVED = re.compile(r"\$|[*?\[{]")
 
 
@@ -291,8 +296,8 @@ def _fold(p: str) -> str:
 
 
 def _agent_space(path: str, session_cwd: str) -> bool:
-    """The session's repo or worktree (not its root), ~/code/scratch/*, /tmp/*, the session
-    scratchpad, and build or cache folders."""
+    """The session's repo or worktree (not its root), ~/code/scratch/*, /tmp/*, $TMPDIR/*, the
+    session scratchpad, and build or cache folders."""
     parts = Path(path).parts
     if _BUILD_DIRS & set(parts) or ".cache" in parts[:-1] or ".scratch" in parts[:-1]:
         return True
@@ -304,6 +309,8 @@ def _agent_space(path: str, session_cwd: str) -> bool:
         if repo is not None and not _not_a_project(repo.resolve()):
             roots += [str(repo), str(repo.resolve())]
     fp = _fold(path)
+    if _USER_TMP.match(fp):
+        return True  # inside $TMPDIR (/var/folders/<x>/<y>/T/), never the folder itself
     return any(fp.startswith(_fold(r) + "/") for r in roots)
 
 
@@ -555,8 +562,11 @@ async def decide(
         ruling = await rule_on(prompt, judge or make_judge(config), subject,
                                timeout_s=config.timeout_s)
         failed = ruling.reason.startswith("gate could not rule")
+        # An unreadable reply is no ruling: it is never relaxed to allow (bypass or unattended).
+        unclear = ruling.reason.startswith(NOT_A_RULING)
         verdict, reason = ruling.verdict, ruling.reason
-        if bypass and verdict == "ask" and not failed and ruling.harm is None:
+        if bypass and verdict == "ask" and not failed and not unclear \
+                and ruling.harm is None:
             verdict = "allow"
             reason = f"bypassPermissions, and no irreversible harm named: {reason}"
         if truncated and verdict == "allow" and bypass and not untrusted \
@@ -567,7 +577,7 @@ async def decide(
             # The judge saw head and tail only: what it allowed may not be what runs.
             verdict = "ask"
             reason = f"truncated call (the judge saw only its head and tail): {reason}"
-        if unattended and verdict == "ask" and not failed:
+        if unattended and verdict == "ask" and not failed and not unclear:
             verdict = "allow"
             reason = f"unattended session (nobody can answer an ask): {reason}"
         decision = Decision(
