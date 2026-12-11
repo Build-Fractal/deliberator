@@ -95,6 +95,7 @@ nav:
     - Building Templates: developer-guide/building-templates.md
     - Game Forms: developer-guide/game-forms.md
     - Testing: developer-guide/testing.md
+    - Gate start-up cost: developer-guide/gate-startup.md
     - Contributing: developer-guide/contributing.md
     - Output Conventions: output-conventions.md
     - Specs & Deliberations: developer-guide/specs-and-deliberations.md

@@ -29,12 +29,12 @@ still meaningful for throughput tracking.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from openai import AsyncOpenAI
 
 from engine.execution.provider import (
     Cost,
@@ -42,6 +42,20 @@ from engine.execution.provider import (
     ExecutionTask,
 )
 from engine.providers import ProviderError
+
+
+def __getattr__(name: str) -> Any:
+    # ``AsyncOpenAI`` is imported on first use: importing the SDK is slow (engine/_lazy.py).
+    if name == "AsyncOpenAI":
+        from openai import AsyncOpenAI
+
+        return AsyncOpenAI
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _async_openai() -> Any:
+    """The client class, read off this module so ``mock.patch`` of ``AsyncOpenAI`` applies."""
+    return sys.modules[__name__].AsyncOpenAI
 
 
 # ---------------------------------------------------------------------------
@@ -110,7 +124,7 @@ class OpenAICompatibleProvider:
         self._model = model
         self._max_tokens = max_tokens
         self._provider_name = provider_name
-        self._client = AsyncOpenAI(
+        self._client = _async_openai()(
             base_url=base_url,
             api_key=api_key,
         )

@@ -9,10 +9,16 @@ the ``openai`` package directly.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
-import openai
-
+from engine._lazy import lazy_module
 from engine.providers import ProviderError
+
+# Imported on first use: importing the SDK is slow (see engine/_lazy.py).
+if TYPE_CHECKING:
+    import openai
+else:
+    openai = lazy_module("openai")
 
 
 class OpenAIProvider:
