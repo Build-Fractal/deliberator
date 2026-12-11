@@ -30,7 +30,7 @@ from engine.gate.ledger import read
 from engine.gate.redact import redact
 
 EXCLUDE = [
-    re.compile(r"/code/mom\b|/mom/", re.I),
+    re.compile(r"code/mom\b|scratch/mom|herd/mom\b|mom-handoff|/mom/", re.I),
     re.compile(r"dog[-_ ]?bowl", re.I),
 ]
 # Key-shaped strings the redactor might have missed. Counted, and any hit drops the row.
@@ -51,9 +51,21 @@ def main() -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--root", type=Path, default=Path.home() / ".local/share/deliberator")
     ap.add_argument("--test-days", type=int, default=14)
+    ap.add_argument("--exclude-file", help="extra patterns, one regex per line (kept out of argv"
+                    " and the gate log); 'session:<prefix>' lines add excluded sessions")
     a = ap.parse_args()
 
     history = read(a.root)
+    # Mom's sessions: any session with a decision in one of Mom's folders, plus the Mom space's
+    # sessions by id prefix and any listed in --exclude-file ("session:<prefix>" lines). Rows
+    # from those sessions, or with a precedent from them, are excluded whatever their folder.
+    extra = [ln.strip() for ln in open(a.exclude_file)] if a.exclude_file else []
+    prefixes = ("cb190de0", "d8a098f8", "51382cc3") + tuple(
+        ln[8:] for ln in extra if ln.startswith("session:"))
+    EXCLUDE.extend(re.compile(ln, re.I) for ln in extra if ln and not ln.startswith("session:"))
+    mom = {d.session for d in history.decisions if d.session and (
+        EXCLUDE[0].search(d.cwd or "") or d.session.startswith(prefixes))}
+    sess = {d.id: d.session for d in history.decisions}
     config = load_config(Path.home())
     by_id = {d.id: d for d in history.decisions}
     cutoff = (datetime.now(UTC) - timedelta(days=a.test_days)).isoformat()
@@ -65,6 +77,9 @@ def main() -> int:
         if d.source != "model" or d.verdict not in ("allow", "ask", "deny"):
             continue
         stats["model_rulings"] += 1
+        if d.session in mom or any(sess.get(p) in mom for p in d.precedents):
+            stats["excluded_mom_session"] += 1
+            continue
         blob = f"{d.cwd}\n{d.subject}\n{d.reason}"
         if any(p.search(blob) for p in EXCLUDE):
             stats["excluded_by_instruction"] += 1
@@ -112,6 +127,7 @@ def main() -> int:
             for r in items:
                 f.write(json.dumps(r) + "\n")
     stats["rules_hash_now_" + config.rules_hash()] = 0
+    stats["mom_sessions"] = len(mom)
     summary = dict(sorted(stats.items()))
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1))
     json.dump(summary, sys.stdout, indent=1)
