@@ -51,30 +51,39 @@ def main() -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--root", type=Path, default=Path.home() / ".local/share/deliberator")
     ap.add_argument("--test-days", type=int, default=14)
-    ap.add_argument("--exclude-file", required=True,
-                    help="Mom's patterns (owned by orch-mom), one regex per line, kept out of argv,"
-                    " the gate log and this repo; 'session:<prefix>' lines add excluded sessions")
-    ap.add_argument("--min-patterns", type=int, default=64,
-                    help="refuse to build if the file has fewer pattern lines than this")
+    ap.add_argument("--exclude-file", action="append", required=True, metavar="PATH:MIN",
+                    help="a pattern file (one regex per line, kept out of argv, the gate log and"
+                    " this repo; 'session:<id>' lines add excluded sessions) and the fewest"
+                    " pattern lines it must have. Repeat per file; each is checked on its own."
+                    " Mom's file (orch-mom) is always one of them.")
     a = ap.parse_args()
 
     history = read(a.root)
     # Mom's sessions: any session with a decision in one of Mom's folders, plus the Mom space's
     # sessions by id prefix and any listed in --exclude-file ("session:<prefix>" lines). Rows
     # from those sessions, or with a precedent from them, are excluded whatever their folder.
-    # Fail closed: no build (and so nothing to upload) without the full pattern file.
-    try:
-        extra = [ln.strip() for ln in open(a.exclude_file)]
-        n = sum(1 for ln in extra if ln and not ln.startswith("session:"))
-        for ln in extra:
-            if ln and not ln.startswith("session:"):
+    # Fail closed: no build (and so nothing to upload) unless every pattern file is usable and
+    # has at least its stated number of pattern lines.
+    extra: list[str] = []
+    for spec in a.exclude_file:
+        path, _, minimum = spec.rpartition(":")
+        if not path or not minimum.isdigit():
+            print("refusing to build: --exclude-file must be PATH:MIN", file=sys.stderr)
+            return 2
+        try:
+            lines = [ln.strip() for ln in open(path)]
+            pats = [ln for ln in lines if ln and not ln.startswith("session:")]
+            for ln in pats:
                 re.compile(ln)
-    except (OSError, re.error) as exc:
-        print(f"refusing to build: exclude file unusable ({type(exc).__name__})", file=sys.stderr)
-        return 2
-    if n < a.min_patterns:
-        print(f"refusing to build: {n} pattern lines, need {a.min_patterns}", file=sys.stderr)
-        return 2
+        except (OSError, re.error) as exc:
+            print(f"refusing to build: an exclude file is unusable ({type(exc).__name__})",
+                  file=sys.stderr)
+            return 2
+        if len(pats) < int(minimum):
+            print(f"refusing to build: an exclude file has {len(pats)} pattern lines, "
+                  f"needs {minimum}", file=sys.stderr)
+            return 2
+        extra.extend(lines)
     prefixes = ("cb190de0", "d8a098f8", "51382cc3") + tuple(
         ln[8:] for ln in extra if ln.startswith("session:"))
     EXCLUDE.extend(re.compile(ln, re.I) for ln in extra if ln and not ln.startswith("session:"))
