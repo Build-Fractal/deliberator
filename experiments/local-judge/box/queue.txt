@@ -1,0 +1,14 @@
+# One job per line, run in order; a job marked done in $STATE/done is skipped.
+# setup                      build llama.cpp at the pinned tag, fetch models and data
+# eval <model> <plain|repeat>
+setup
+eval qwen3-4b plain
+eval qwen3-4b repeat
+eval qwen3-1.7b plain
+eval qwen3-1.7b repeat
+eval gemma3-4b plain
+eval gemma3-4b repeat
+eval llama3.2-3b plain
+eval llama3.2-3b repeat
+eval qwen3-30b-a3b plain
+eval qwen3-30b-a3b repeat

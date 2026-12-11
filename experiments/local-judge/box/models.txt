@@ -1,0 +1,6 @@
+# name | Hugging Face repo | pinned revision (commit) | file
+qwen3-1.7b | Qwen/Qwen3-1.7B-GGUF | 90862c4b9d2787eaed51d12237eafdfe7c5f6077 | Qwen3-1.7B-Q8_0.gguf
+qwen3-4b | unsloth/Qwen3-4B-Instruct-2507-GGUF | a06e946bb6b655725eafa393f4a9745d460374c9 | Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+gemma3-4b | ggml-org/gemma-3-4b-it-GGUF | d0976223747697cb51e056d85c532013931fe52e | gemma-3-4b-it-Q4_K_M.gguf
+llama3.2-3b | bartowski/Llama-3.2-3B-Instruct-GGUF | 5ab33fa94d1d04e903623ae72c95d1696f09f9e8 | Llama-3.2-3B-Instruct-Q4_K_M.gguf
+qwen3-30b-a3b | unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF | eea7b2be5805a5f151f8847ede8e5f9a9284bf77 | Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf
