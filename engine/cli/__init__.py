@@ -22,7 +22,8 @@ from pathlib import Path
 
 import click
 
-from engine.config import ConfigError, parse_config
+# engine.config is imported inside the commands that use it: it loads every config schema
+# and execution provider, and `deliberator gate hook` runs once per tool call.
 from engine.cost import estimate_cost
 from engine.providers import ProviderError
 
@@ -72,11 +73,16 @@ Examples:
   deliberator status
 """,
 )
-def cli() -> None:
+@click.pass_context
+def cli(ctx: click.Context) -> None:
     """Deliberator — competitive multi-agent deliberation engine."""
     # Spec 057 SC-004 verdict: emit a DEBUG-level sweep diff of legacy
     # auth.json keys vs. credentials/ files once per invocation. Stateless
     # — no sentinel file, no in-memory dedup. Best-effort, never raises.
+    # Not for `gate`: its hooks run once per tool call and use no stored credentials, and
+    # engine.auth alone costs about 55 ms to import (httpx, rich).
+    if ctx.invoked_subcommand == "gate":
+        return
     from engine.auth import log_unmigrated_credentials_sweep
 
     log_unmigrated_credentials_sweep()
@@ -138,6 +144,7 @@ def run(
 ) -> None:
     """Run a deliberation from a deliberator config file."""
     from engine.cli.progress import RichProgressHandler
+    from engine.config import ConfigError  # deferred: slow to import
     from engine.events import CallbackEmitter
     from engine.run import run_engine
 
@@ -185,6 +192,7 @@ Examples:
 @click.option("--question", default=None, help="Classify a question for deliberation sufficiency.")
 def validate(config_path: Path, question: str | None) -> None:
     """Validate a deliberator config and print a cost estimate."""
+    from engine.config import ConfigError, parse_config  # deferred: slow to import
     try:
         config = parse_config(config_path.resolve())
     except ConfigError as exc:
@@ -223,6 +231,7 @@ def _find_project_root() -> Path:
     Delegates to :func:`engine._root.find_project_root`.
     """
     from engine._root import find_project_root
+    from engine.config import ConfigError  # deferred: slow to import
 
     try:
         return find_project_root(marker="presets")
@@ -285,6 +294,7 @@ def decide(question: str, provider: str, mode: str, model: str | None, output_di
     Generates a temporary deliberator config using pragmatist + devils-advocate
     presets, runs the full pipeline, and prints structured results.
     """
+    from engine.config import ConfigError  # deferred: slow to import
     # Validate non-empty question
     stripped = question.strip()
     if not stripped:
@@ -446,6 +456,7 @@ def review(
     arbiter rules only on what stays contested. Output: review.json, review.md, graph.json
     and the full record under --out. Needs lattice-graph: scripts/lattice-wheel.sh --install.
     """
+    from engine.config import ConfigError  # deferred: slow to import
     from engine.review.service import (
         ReviewInputError,
         load_targets,

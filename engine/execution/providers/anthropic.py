@@ -41,10 +41,9 @@ from __future__ import annotations
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import anthropic
-
+from engine._lazy import lazy_module
 from engine.execution.provider import (
     Cost,
     ExecutionResult,
@@ -53,7 +52,13 @@ from engine.execution.provider import (
 from engine.providers import ProviderError
 
 # Re-use the version string and OAuth detection from the model provider.
-from engine.providers.anthropic import CLAUDE_CODE_VERSION, is_oauth_token
+from engine.providers.anthropic import claude_code_version, is_oauth_token
+
+# Imported on first use: importing the SDK costs about a second (see engine/_lazy.py).
+if TYPE_CHECKING:
+    import anthropic
+else:
+    anthropic = lazy_module("anthropic")
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +137,7 @@ class AnthropicExecutionProvider:
             self._client = anthropic.AsyncAnthropic(
                 auth_token=auth_token,
                 default_headers={
-                    "user-agent": f"claude-cli/{CLAUDE_CODE_VERSION}",
+                    "user-agent": f"claude-cli/{claude_code_version()}",
                     "x-app": "cli",
                     "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
                 },

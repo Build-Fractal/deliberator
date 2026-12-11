@@ -9,12 +9,19 @@ behaviour (no explicit key parameter).  All SDK errors are wrapped into
 from __future__ import annotations
 
 import asyncio
+import functools
 import random
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
-import anthropic
-
+from engine._lazy import lazy_module
 from engine.providers import ProviderError
+
+# Imported on first use: importing the SDK costs about a second (see engine/_lazy.py).
+if TYPE_CHECKING:
+    import anthropic
+else:
+    anthropic = lazy_module("anthropic")
 
 # Version string for stealth headers. Derived from installed Claude Code
 # binary at import time; falls back to "unknown" if not installed.
@@ -66,6 +73,7 @@ def _retry_delay_seconds(exc: anthropic.RateLimitError, attempt: int) -> float:
     )
     return random.uniform(0.0, ceiling)
 
+@functools.cache
 def _detect_claude_version() -> str:
     try:
         r = _subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=5)
@@ -77,7 +85,20 @@ def _detect_claude_version() -> str:
     except (FileNotFoundError, _subprocess.TimeoutExpired):
         return "unknown"
 
-CLAUDE_CODE_VERSION = _detect_claude_version()
+def claude_code_version() -> str:
+    """The installed Claude Code's version, or "unknown"; detected once, on first use.
+
+    Detecting it runs ``claude --version`` (a Node process of about 180 MB), so it is not done
+    at import: every ``deliberator`` process, each gate ruling included, used to pay for it.
+    """
+    return _detect_claude_version()
+
+
+def __getattr__(name: str) -> str:
+    # ``CLAUDE_CODE_VERSION`` is still importable; it is detected when first asked for.
+    if name == "CLAUDE_CODE_VERSION":
+        return claude_code_version()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def is_oauth_token(token: str) -> bool:
@@ -111,7 +132,7 @@ class AnthropicProvider:
             self.client = anthropic.AsyncAnthropic(
                 auth_token=auth_token,
                 default_headers={
-                    "user-agent": f"claude-cli/{CLAUDE_CODE_VERSION}",
+                    "user-agent": f"claude-cli/{claude_code_version()}",
                     "x-app": "cli",
                     "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
                 },
