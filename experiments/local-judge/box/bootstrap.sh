@@ -13,7 +13,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=PATH=/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStartPre=/usr/bin/aws s3 sync --quiet --delete s3://$BUCKET/box/ /opt/lj/box/ --region $REGION
+ExecStartPre=/bin/sh -c 'exec aws s3 sync --quiet --delete s3://$BUCKET/box/ /opt/lj/box/ --region $REGION'
 ExecStart=/bin/bash /opt/lj/box/run-queue.sh
 Restart=on-failure
 RestartSec=60

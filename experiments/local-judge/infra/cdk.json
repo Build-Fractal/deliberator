@@ -1,7 +1,7 @@
 {
   "app": "npx tsx bin/app.ts",
   "context": {
-    "launch": "true",
+    "launch": "false",
     "instanceType": "g6e.xlarge",
     "availabilityZone": "us-east-2b",
     "hardLimitHours": "10",
