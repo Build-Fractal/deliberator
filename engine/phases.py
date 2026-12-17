@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -263,6 +264,27 @@ def _build_agent_overrides(
     return agent_providers, agent_models, agent_timeouts
 
 
+def _by_dispatch_name(
+    overrides: dict[str, dict[str, Any]], pair_names: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Re-key per-agent overrides for cross-review dispatches.
+
+    ``dispatch_phase`` looks overrides up by dispatch name, and a
+    cross-review's is ``reviewer→reviewed``; each one takes the reviewer's
+    provider, model and timeout. *pair_names* holds ``reviewer:reviewed``.
+    """
+    rekeyed: dict[str, dict[str, Any]] = {}
+    for kw, per_agent in overrides.items():
+        mapped = {
+            f"{reviewer}→{reviewed}": per_agent[reviewer]
+            for reviewer, reviewed in (p.split(":", 1) for p in pair_names)
+            if reviewer in per_agent
+        }
+        if mapped:
+            rekeyed[kw] = mapped
+    return rekeyed
+
+
 async def _run_single_round(
     config: EngineConfig,
     provider: AnyProvider,
@@ -422,7 +444,7 @@ async def _run_single_round(
             provider=provider,
             emitter=emitter,
             phase="cross-review",
-            **_hetero_kw,
+            **_by_dispatch_name(_hetero_kw, pair_names),
         )
         rr.total_dispatches += len(cross_review_pairs)
 
