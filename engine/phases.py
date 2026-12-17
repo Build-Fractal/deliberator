@@ -303,6 +303,7 @@ async def _run_single_round(
     cancel: CancellationFlag | None = None,
     agent_providers: dict[str, AnyProvider] | None = None,
     agent_models: dict[str, str] | None = None,
+    agent_timeouts: dict[str, int] | None = None,
 ) -> _RoundResult:
     """Execute phases 1-5 for a single round, returning aggregated results.
 
@@ -319,6 +320,8 @@ async def _run_single_round(
         _hetero_kw["agent_providers"] = agent_providers
     if agent_models:
         _hetero_kw["agent_models"] = agent_models
+    if agent_timeouts:
+        _hetero_kw["agent_timeouts"] = agent_timeouts
 
     # Round-aware keyword args for context builders
     round_kw: dict = dict(
@@ -885,6 +888,7 @@ async def run_pipeline(
             cancel=cancel,
             agent_providers=_agent_providers or None,
             agent_models=_agent_models or None,
+            agent_timeouts=_agent_timeouts or None,
         )
 
         all_written_files.extend(rr.written_files)
