@@ -265,7 +265,7 @@ class TestDefaultRun:
 
     def test_subject_ref_rejects_unknown_fields(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):
-            _run(_config(tmp_path), MockExecutionProvider(), subject_ref={"tenant": "x"})
+            _run(_config(tmp_path), MockExecutionProvider(), subject_ref={"colour": "x"})
 
     def test_turned_off(self, tmp_path: Path) -> None:
         result = _run(_config(tmp_path, step_record=False), MockExecutionProvider())
