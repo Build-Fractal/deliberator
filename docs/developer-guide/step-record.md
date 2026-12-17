@@ -150,8 +150,8 @@ reviewer has an override (a pre-existing behaviour, recorded as it is).
 
 It records what the pipeline actually did, not what it should have done. In
 particular, until the round-base bug below is fixed, round 2+ disputes and
-synthesis steps list round 1's steps, and round 2+ reviews list no prior
-synthesis, because the path they are given no longer exists.
+synthesis steps list round 1's steps. Round 2+ reviews list no prior
+synthesis because no prompt shows them one (see "Reading the record" below).
 
 `inputs.files` are the non-step files given or named (target files, agent
 docs, the arbiter's docs and grounding), each with its SHA-256.
@@ -234,6 +234,24 @@ state them in a block, one per line:
 arbiter said and which steps backed or disputed each criterion; tallying is
 the consumer's job. `criterion_id`, `text`, `kind`, `cites` and `added_by`
 are the fields a consumer needs to rebuild a criterion exactly.
+
+## Reading the record: two pipeline behaviours to know
+
+Both are pre-existing; the record shows them as they are.
+
+- **For cross-reviews, trust the step's `model`, not the agent's.** The
+  cross-review dispatch is named `reviewer→reviewed`
+  (`engine/phases.py:414` on main), and `dispatch_phase` looks per-agent
+  overrides up by dispatch name (`engine/dispatch.py:661`, `:672` for the
+  model, `:681` for the provider). So a seat's `provider`/`model` override
+  does not apply to its cross-reviews; they run on the run's defaults. The
+  agent entry shows the seat's configuration; each step shows what was used.
+- **Round 2+ reviews are not shown the previous round's synthesis.**
+  `build_review_context` sets `PRIOR_ROUND_SECTION=""`
+  (`engine/templates.py:299` on main) and no template uses
+  `PRIOR_SYNTHESIS_PATH` or `PRIOR_ROUND_DIR`, so a later round starts from
+  the target files again; only an inter-round arbitration carries over. An
+  empty `responds_to` on a round 2 review is accurate, not a gap in the record.
 
 ## Not in scope
 
