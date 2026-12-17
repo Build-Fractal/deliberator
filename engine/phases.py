@@ -551,7 +551,7 @@ async def _run_single_round(
         filled = fill_template(disputes_template, disp_context)
 
         prior_files = output_mgr.get_all_final_revision_paths(
-            active_agents, config.iterations
+            active_agents, config.iterations, round_base=round_base
         )
 
         prompt = _assemble_phase_prompt(
@@ -606,12 +606,20 @@ async def _run_single_round(
     filled = fill_template(synthesis_template, synth_context)
 
     prior_files_list: list[Path] = []
-    prior_files_list.extend(output_mgr.get_all_review_paths(active_agents))
-    prior_files_list.extend(output_mgr.get_all_cross_review_paths(active_agents))
     prior_files_list.extend(
-        output_mgr.get_all_final_revision_paths(active_agents, config.iterations)
+        output_mgr.get_all_review_paths(active_agents, round_base=round_base)
     )
-    prior_files_list.extend(output_mgr.get_all_disputes_paths(active_agents))
+    prior_files_list.extend(
+        output_mgr.get_all_cross_review_paths(active_agents, round_base=round_base)
+    )
+    prior_files_list.extend(
+        output_mgr.get_all_final_revision_paths(
+            active_agents, config.iterations, round_base=round_base
+        )
+    )
+    prior_files_list.extend(
+        output_mgr.get_all_disputes_paths(active_agents, round_base=round_base)
+    )
 
     prompt = _assemble_phase_prompt(
         filled_template=filled,
@@ -840,7 +848,14 @@ async def run_pipeline(
         prior_synthesis_path: str | None = None
         prior_round_dir: str | None = None
         if round_num > 1:
-            prior_base = output_mgr.get_round_base(round_num - 1)
+            # Round 1 was moved into round-1/ when round 2 began, and
+            # output_mgr.output_dir now points there; get_round_base(1)
+            # still answers the flat root, where round 1's files no longer are.
+            prior_base = (
+                output_mgr.output_dir
+                if round_num == 2
+                else output_mgr.get_round_base(round_num - 1)
+            )
             prior_synthesis_path = str(
                 output_mgr.get_synthesis_path(round_base=prior_base)
             )
