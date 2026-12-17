@@ -1,18 +1,20 @@
-# Step record (proposal)
+# Step record
 
-Status: **design, not implemented.** Schema: `engine/schema/step-record/v1.schema.json` (kept out of `engine/schema/v1/`, which holds the per-output envelopes and has its own version-bump check).
+Code: `engine/step_record.py`, wired in `engine/phases.py` and `engine/run.py`.
+Schema: `engine/schema/step-record/v1.schema.json` (kept out of
+`engine/schema/v1/`, which holds the per-output envelopes and has its own
+version-bump check). Tests: `engine/tests/test_step_record.py`.
 
-A deliberation today leaves a tree of markdown files (`<agent>/review.md`,
-`<agent>/cross-reviews/<other>.md`, `<agent>/revisions/…`, `<agent>/disputes.md`,
+A deliberation leaves a tree of markdown files (`<agent>/review.md`,
+`<agent>/cross-reviews/<other>.md`, `<agent>/revision.md`, `<agent>/disputes.md`,
 `summary/final.md`, `arbitration/resolution.md`, and per-round folders when
-`rounds > 1`). The files say *what* each agent wrote; nothing says *which step
-answered which*, *which model wrote it*, or *what it was given*. A reader has
-to reconstruct that from folder names and the pipeline code.
+`rounds > 1`). The files say *what* each agent wrote. The step record says
+*which step answered which*, *which provider and model wrote it*, *what it was
+given*, and, when asked for, *which criteria were raised, backed and disputed*.
 
-The step record is one JSON file per run that states it. It is written by the
-engine from its own run state, so it never depends on an agent reciting
-anything. Deliberator writes the record and nothing else: it does not score
-the debate and it does not write to any graph. A consumer (for example a graph
+The engine writes it from its own run state. Deliberator writes the record and
+nothing else: it does not score the debate, it never computes a criterion's
+status, and it does not write to any graph. A consumer (for example a graph
 projector) reads the file and builds what it needs.
 
 ## Where it lives
@@ -21,232 +23,231 @@ projector) reads the file and builds what it needs.
 `persist_deliberation` copies the whole output tree, the record also lands in
 `.deliberator/deliberations/<timestamp>-<slug>/output/step-record.json`.
 
-One JSON document, not JSONL: it is written once, when the run ends (finished,
-failed or cancelled), with a temp-file-then-rename so a reader never sees half
-a file. A run that crashes mid-phase still writes the record from a `finally`,
-with `outcome.status: "failed"` and the steps that did happen.
+One JSON document, written once when the run ends, through a temp file and a
+rename so a reader never sees half a file. A run that fails or is cancelled
+still writes it, with `outcome.status` `failed` or `cancelled` and the steps
+that did happen. `PipelineResult.step_record_path` and `PipelineResult.run_id`
+say where it went; the record is deliberately not added to `written_files`.
+
+The single-phase path (`run_phase1`, `phase="review"`) writes a record with
+the review steps only.
+
+## Turning it on and off
+
+```yaml
+step_record: true            # default: write the record
+step_record_criteria: false  # default: do not ask agents for CITES / CRITERIA blocks
+```
+
+With `step_record_criteria` off (the default), every prompt is byte for byte
+what it was before the step record existed; a test holds that. With it on,
+the engine appends the same block instructions to every prompt in every mode
+(`criteria_instructions` in `engine/step_record.py`), rather than editing each
+mode's templates.
+
+Building or writing the record never fails a run (Principle V): errors are
+logged, and the run's result is unchanged.
+
+## Caller-supplied identity
+
+```python
+await run_pipeline(config, provider, emitter,
+                   run_id="dlb-example-001",
+                   subject_ref={"namespace": "example", "id": "widget-plan", "version": "3"})
+```
+
+`run_engine` and `run_phase1` take the same two arguments.
+
+- `run_id` is minted as `dlb-<UTC timestamp>-<8 hex>` when not given. A given
+  one must be non-blank, carry no `/` or `\`, and match
+  `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, because it goes into every step id.
+  A bad one raises `ValueError` before anything is dispatched.
+- `subject_ref` is optional as a whole, and so is each of its fields
+  (`namespace`, `id`, `version`). The engine copies them and never reads them.
+  **These field names are provisional** until the first consumer confirms
+  them; they live in one place (`SubjectRef` in `engine/step_record.py` and
+  `subject.ref` in the schema), so renaming is a small change.
 
 ## Shape
+
+A made-up example, shortened:
 
 ```jsonc
 {
   "record_type": "deliberator.step-record",
   "schema_version": "1.0.0",
-  "run_id": "dlb-20261216T120000Z-3f9a1c2e",
-  "engine_version": "4.2.0",
+  "run_id": "dlb-example-001",
+  "engine_version": "0.4.0",
   "mode": "red-blue",
   "game_form": "stackelberg",
-  "config": { "iterations": 1, "rounds": 2, "stagnation": "detect",
-              "arbiter": { "trigger": "disputes_remain", "timing": "final", "influence": "binding" } },
+  "config": { "iterations": 1, "rounds": 1, "stagnation": "ignore",
+              "arbiter": { "trigger": "always", "timing": "final", "influence": "binding" } },
   "subject": {
-    "ref": "example:widget-launch-plan@v3",          // opaque, supplied by the caller; optional
-    "files": [ { "path": "plan.md", "sha256": "…" } ] // the target files, relative to the config dir
+    "ref": { "namespace": "example", "id": "widget-plan", "version": "3" },
+    "files": [ { "path": "plan.md", "sha256": "…" } ]
   },
   "agents": [
-    { "id": "attacker", "kind": "ai", "role": "red",  "provider": "mock", "model": "mock-model",
-      "docs": [ { "path": "docs/threats.md", "sha256": "…" } ] },
-    { "id": "defender", "kind": "ai", "role": "blue", "provider": "mock", "model": "mock-model", "docs": [] },
-    { "id": "synthesizer", "kind": "ai", "role": "synthesizer", "provider": "mock", "model": "mock-model", "docs": [] },
-    { "id": "judge", "kind": "ai", "role": "arbiter", "provider": "mock", "model": "mock-model",
+    { "id": "alice", "kind": "ai", "role": "red",  "provider": "mock", "model": "model-x", "docs": [] },
+    { "id": "bob",   "kind": "ai", "role": "blue", "provider": "mock", "model": "model-x", "docs": [] },
+    { "id": "synthesizer", "kind": "ai", "role": "synthesizer", "provider": "mock", "model": "model-x", "docs": [] },
+    { "id": "judge", "kind": "ai", "role": "arbiter", "provider": "mock", "model": "model-x",
       "docs": [ { "path": "grounding.md", "sha256": "…" } ] }
   ],
   "steps": [
-    {
-      "id": "dlb-…/r1/review/attacker",
-      "round": 1, "phase": "review", "iteration": null,
-      "agent": "attacker", "target_agent": null,
+    { "id": "dlb-example-001/r1/review/alice", "round": 1, "phase": "review", "iteration": null,
+      "agent": "alice", "target_agent": null, "provider": "mock", "model": "model-x",
       "responds_to": [],
       "inputs": { "files": [ { "path": "plan.md", "sha256": "…" } ], "prompt_sha256": "…" },
-      "output": { "path": "round-1/attacker/review.md", "sha256": "…", "bytes": 2048 },
-      "status": "ok", "error": null,
-      "cites": [ "plan.md#rollout" ]
-    },
-    {
-      "id": "dlb-…/r1/cross-review/i1/defender/attacker",
-      "round": 1, "phase": "cross-review", "iteration": 1,
-      "agent": "defender", "target_agent": "attacker",
-      "responds_to": [ "dlb-…/r1/review/attacker", "dlb-…/r1/review/defender" ],
-      "…": "…"
-    }
+      "output": { "path": "alice/review.md", "sha256": "…", "bytes": 412 },
+      "status": "ok", "error": null, "cites": [ "plan.md#launch" ] },
+    { "id": "dlb-example-001/r1/cross-review/i1/bob/alice", "phase": "cross-review",
+      "agent": "bob", "target_agent": "alice",
+      "responds_to": [ "dlb-example-001/r1/review/alice", "dlb-example-001/r1/review/bob" ], "…": "…" }
   ],
   "criteria": [
-    {
-      "criterion_id": "K1",
-      "text": "The rollout names a rollback owner.",
-      "kind": "must",
-      "cites": [ "plan.md#rollout" ],
-      "added_by": "attacker",
-      "added_in": "dlb-…/r1/review/attacker",
-      "text_sha256": "…",
-      "supersedes": null,
-      "supported_by": [ "dlb-…/r1/cross-review/i1/defender/attacker" ],
-      "disputed_by": [],
-      "status": "required",
-      "status_from": "dlb-…/r1/synthesis"
-    }
+    { "criterion_id": "alice-K1", "text": "The plan names a launch owner.", "kind": "must",
+      "cites": [ "plan.md#launch" ], "added_by": "alice",
+      "added_in": "dlb-example-001/r1/review/alice", "text_sha256": "…", "supersedes": null,
+      "supported_by": [ "dlb-example-001/r1/cross-review/i1/bob/alice" ], "disputed_by": [],
+      "status": "required", "status_from": "dlb-example-001/r1/synthesis" }
   ],
-  "outcome": {
-    "status": "completed",              // completed | failed | cancelled
-    "termination_reason": "converged",  // converged | stagnation | max_rounds | null
-    "rounds_completed": 2,
-    "arbitration_ran": true,
-    "final_step": "dlb-…/arbitration/final"
-  },
-  "timing": { "started_at": "2026-12-16T12:00:00Z", "finished_at": "2026-12-16T12:04:10Z",
-              "steps": { "dlb-…/r1/review/attacker": { "duration_ms": 1200 } } }
+  "outcome": { "status": "completed", "termination_reason": null, "rounds_completed": 1,
+               "arbitration_ran": true, "final_step": "dlb-example-001/arbitration/final", "error": null },
+  "warnings": [],
+  "timing": { "started_at": "…", "finished_at": "…",
+              "steps": { "dlb-example-001/r1/review/alice": { "duration_ms": 1200 } } }
 }
 ```
 
 ### Agents
 
-Every dispatch target is an agent, including the synthesizer, the
-cross-round synthesizer and the arbiter (with `role` set to
-`synthesizer`, `cross-round-synthesizer`, `arbiter`). `role` for debaters is
-the configured role (for example `red`/`blue` in red-blue mode), else `null`.
-`model` is the model the engine dispatched with (the per-agent override, else
-the run's model); `null` when the provider picked its own default. `kind` is
-always `"ai"` today; the field exists so a person taking a seat later does not
-change the shape.
+One agent per seat: two seats on the same model are two agents. Debaters come
+first in config order, with their configured `role` (for example `red`/`blue`)
+or `null`. The synthesizer, cross-round synthesizer and arbiter are added when
+they take a step, with `role` `synthesizer`, `cross-round-synthesizer`,
+`arbiter`. `provider` and `model` on an agent are its configuration; `kind` is
+always `"ai"` today.
 
 ### Steps
 
-One step per dispatch, including failed ones (`status: "failed"`, `error`
-set, `output: null`). Phases are the engine's own names: `review`,
-`cross-review`, `revision`, `disputes`, `synthesis`, `arbitration`,
-`cross-round-synthesis`.
+One step per dispatch, failed ones included (`status: "failed"`, `error`
+set, `output: null`). Phases: `review`, `cross-review`, `revision`,
+`disputes`, `synthesis`, `arbitration`, `cross-round-synthesis`.
 
-`responds_to` lists the steps whose output was put in front of this agent.
-It is taken from what the pipeline actually inlined, not from what the
-template says it should have read:
+`provider` and `model` on a step are what that dispatch actually used. They
+can differ from the agent's: the dispatch layer looks per-agent overrides up
+by dispatch name, and a cross-review's dispatch name is `reviewer→reviewed`,
+so cross-reviews run on the run's default provider and model even when the
+reviewer has an override (a pre-existing behaviour, recorded as it is).
 
-| Step | responds_to |
-|---|---|
-| review | nothing in round 1; the prior round's synthesis (and inter-round arbitration) in later rounds |
-| cross-review A→B, iteration *i* | B's and A's position at *i* (review when *i* = 1, else revision *i*−1) |
-| revision A, iteration *i* | A's review, every cross-review of A and every cross-review by A |
-| disputes A | every active agent's final revision |
-| synthesis | every review, cross-review, final revision and disputes step of the round |
-| arbitration | the synthesis (or cross-round synthesis) it rules on |
-| cross-round synthesis | each round's synthesis and each inter-round arbitration |
+`responds_to` lists earlier steps whose output was put in front of the agent:
 
-`inputs.files` are the non-step files inlined (target files, agent docs,
-arbiter grounding), each with its SHA-256. `inputs.prompt_sha256` is the hash
-of the assembled prompt, so two runs given the same prompt can be matched
-without storing the prompt.
+1. outputs inlined into the prompt (`prior_output_files`);
+2. outputs the prompt names by path (templates often point the agent at files
+   to read: absolute path, or relative to the config directory);
+3. outputs passed as text: a round's synthesis for an arbitration, every
+   round's synthesis and inter-round arbitration for the cross-round synthesis.
 
-`output.path` is relative to the output root; `output.sha256` is the hash of
-the bytes written (for synthesis, including the engine's metadata block).
+It records what the pipeline actually did, not what it should have done. In
+particular, until the round-base bug below is fixed, round 2+ disputes and
+synthesis steps list round 1's steps, and round 2+ reviews list no prior
+synthesis, because the path they are given no longer exists.
+
+`inputs.files` are the non-step files given or named (target files, agent
+docs, the arbiter's docs and grounding), each with its SHA-256.
+`inputs.prompt_sha256` is the hash of the exact prompt sent.
+
+`output.path` is relative to the output root; `output.sha256` and `bytes` are
+of the file as written (for synthesis, including the engine's metadata block).
 When round 2 starts the engine moves round 1's files into `round-1/`; the
-recorder rewrites the round-1 paths it already holds, so every `output.path`
-names where the file is when the run ends. Paths are always relative (to the output root, or for inputs to the config
-directory), so a record never carries a home directory.
+recorder follows them, so every `output.path` names where the file is when
+the run ends. Input paths are relative to the config directory, or
+`<external>/<name>` for a file outside it, so a record never carries an
+absolute path or a home directory.
 
 ### Stable ids
 
-`run_id` is minted once at the start of the run (`dlb-<UTC timestamp>-<8 hex>`)
-unless the caller passes one. Every other id is derived from the run id and
-the step's position, never from time or randomness:
+Every id but the run id is derived from the run id and the step's place:
 
 ```
-<run_id>/r<round>/<phase>[/i<iteration>]/<agent>[/<target_agent>]
-<run_id>/cross-round-synthesis
-<run_id>/arbitration/final            (timing: final)
+<run_id>/r<round>/review/<agent>
+<run_id>/r<round>/cross-review/i<iteration>/<reviewer>/<reviewed>
+<run_id>/r<round>/revision/i<iteration>/<agent>
+<run_id>/r<round>/disputes/<agent>
+<run_id>/r<round>/synthesis
 <run_id>/r<round>/arbitration          (timing: inter-round)
+<run_id>/cross-round-synthesis
+<run_id>/arbitration/final             (timing: final)
 ```
 
-So the same file always yields the same ids, and a projector that MERGEs on
-them is idempotent. Steps appear in pipeline order (round, then phase order,
-then iteration, then agent name), so two writes of the same run are
-byte-identical apart from `timing`. `timing` is kept separate for that reason.
+The same file always yields the same ids, so a projector that MERGEs on them
+is idempotent. Steps appear in pipeline order. Two runs with the same run id,
+config and mock answers produce records that are equal apart from `timing`
+(a test holds that), which is why `timing` is a separate block.
 
 ### Cited sources
 
-`cites` on a step is a list of opaque reference strings. Two sources:
+`cites` on a step comes from an optional block in the agent's output, parsed
+with `engine/schema/slot_parser.py`:
 
-1. Target files and docs the step was given are already in `inputs.files`.
-2. References the agent wrote down, from an optional slot block in its output:
+```
+<<<CITES_BEGIN>>>
+- plan.md#launch
+- https://example.org/standard-123
+<<<CITES_END>>>
+```
 
-   ```
-   <<<CITES_BEGIN>>>
-   - plan.md#rollout
-   - https://example.org/standard-123
-   <<<CITES_END>>>
-   ```
-
-   parsed with the existing `engine/schema/slot_parser.py`. No slot, empty list.
-   Today's templates don't ask for this block; see open question 3.
+No block, empty list. The files the step was given are in `inputs.files`.
 
 ### Criteria
 
-Deliberator has no criteria of its own. Some deliberations are *about*
-criteria (what a good answer must or must not do), and then the record
-carries them so a consumer can line them up with its own criterion records.
-When no output carries a criteria block, `criteria` is `[]`.
-
-Agents state criteria in an optional slot block, one per line:
+Deliberator has no criteria of its own. When a run is about criteria (what a
+good answer must or must not do), turn on `step_record_criteria` and agents
+state them in a block, one per line:
 
 ```
 <<<CRITERIA_BEGIN>>>
-- K1 must: The rollout names a rollback owner. [cites: plan.md#rollout]
-- K2 must_not: The plan relies on a single region. 
-- K1 support
-- K3 dispute: too vague to check
-- K2 status: contested
+- alice-K1 must: The plan names a launch owner. [cites: plan.md#launch]
+- alice-K2 must_not: The plan depends on one supplier.
+- bob-K1 support: clear enough to check
+- bob-K3 dispute: not checkable
+- alice-K1 status: required
 <<<CRITERIA_END>>>
 ```
 
-- A line with `must`/`must_not` and text proposes a criterion (or, with new
-  text under an existing id, a reworded one: a new entry with `supersedes`
-  pointing at the old one, because a consumer keys criteria by content).
-- `support` / `dispute` add the step's id to `supported_by` / `disputed_by`.
-- `status:` lines are honoured only from synthesis, cross-round synthesis and
-  arbitration steps; the last such step to state a status wins and is named in
-  `status_from`. Arbitration outranks synthesis when both state one.
+- `must` / `must_not` with text proposes a criterion. The instructions ask
+  each agent to start new ids with its own name, so independent reviewers do
+  not collide. The same id with the same words again counts as support. The
+  same id with new words is a new entry with `supersedes` set to the earlier
+  wording's `text_sha256`; support and disputes stay with the wording they
+  were given to.
+- `support` / `dispute` add the step's id to `supported_by` / `disputed_by`
+  of the current wording.
+- `status:` (`required`, `optional`, `contested`, `dropped`) counts only from
+  synthesis, cross-round synthesis and arbitration steps. Arbitration
+  outranks synthesis; within a rank the later step wins. `status_from` names
+  the step. `null` when no such step stated one.
+- Anything unreadable (a line that does not parse, a status from a review, a
+  support for an id never proposed) is skipped and noted in `warnings`.
 
-Statuses are `required`, `optional`, `contested`, `dropped`, or `null` when no
-synthesizer or arbiter stated one. **The engine never computes a status.** It
-records what the synthesizer or arbiter said, and which steps backed or
-disputed each criterion; tallying is the consumer's job.
-
-The fields `criterion_id`, `text`, `kind`, `cites` and `added_by` are the ones
-a consumer needs to rebuild a criterion exactly (a consumer that keys by a
-hash of those fields gets the same key on every re-projection).
-
-## Compatibility
-
-- Nothing existing changes: same markdown files, same paths, same
-  `PipelineResult`. The record is one extra file, listed in `written_files`.
-- The single-phase path (`phase="review"`) writes a record with review steps only.
-- A setting `step_record: false` in `deliberator.yml` turns it off (default on).
-- Writing the record never fails a run. An error while building it is logged
-  and the run's result is unchanged (Principle V).
+**The engine never computes a status.** It copies what the synthesizer or
+arbiter said and which steps backed or disputed each criterion; tallying is
+the consumer's job. `criterion_id`, `text`, `kind`, `cites` and `added_by`
+are the fields a consumer needs to rebuild a criterion exactly.
 
 ## Not in scope
 
-Scoring, tallies, votes, graph writes, uploading the record anywhere, and the
-v4.2.0 JSON envelopes (the record points at whatever the step wrote).
+Scoring, tallies, votes, graph writes, uploading the record anywhere, and
+writing the v4.2.0 JSON envelopes.
 
-## Open questions
+## Known pipeline bug the record exposes (not fixed here)
 
-1. **Run id:** mint it in the engine, or require/allow the caller to pass one
-   (so a consumer can reserve its own id before the run)? Proposal: optional
-   `run_id` argument on `run_pipeline`/`run_engine`, minted when absent.
-2. **Subject reference:** an opaque `subject.ref` string passed by the
-   caller (CLI flag / config key / argument) is the only way a consumer can
-   tie a run to its own record of what was deliberated. Acceptable as an
-   opaque string, or does the consumer want structure (e.g. `{namespace, id, version}`)?
-3. **Templates:** should this change also teach the templates to emit the
-   `CITES` and `CRITERIA` blocks (all modes, or only when a config flag asks),
-   or ship the parser only and leave template changes to a later change?
-   Proposal: parser only now; template changes separately.
-4. **Agent identity:** the record uses the agent name as `id`. A consumer
-   that wants one identity per model rather than per seat can derive it from
-   `model`; is per-seat right?
-5. **Pre-existing bug found while reading (not fixed here):** in rounds ≥ 2
-   the disputes and synthesis phases collect prior files with
-   `get_all_review_paths(…)`, `get_all_cross_review_paths(…)`,
-   `get_all_final_revision_paths(…)` and `get_all_disputes_paths(…)` without
-   `round_base`. After round 1 is moved, `OutputManager.output_dir` points at
-   `round-1/`, so round 2's synthesis is given round 1's files. The record
-   will show exactly what was inlined, which makes the bug visible; fixing the
-   pipeline is a separate change. Should I file it as an issue?
+In rounds ≥ 2, `_run_single_round` in `engine/phases.py` collects the
+disputes phase's prior files with `output_mgr.get_all_final_revision_paths(…)`
+and the synthesis phase's with `get_all_review_paths`,
+`get_all_cross_review_paths`, `get_all_final_revision_paths` and
+`get_all_disputes_paths`, none of which take `round_base`. After round 1 is
+moved, `OutputManager.output_dir` points at `round-1/`, so round 2's disputes
+and synthesis are given round 1's files. Separately, `run_pipeline` builds
+round 2's `prior_synthesis_path` from `get_round_base(1)`, which is the output
+root, not `round-1/`, so it names a file that has just been moved away.

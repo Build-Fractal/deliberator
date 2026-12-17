@@ -108,6 +108,11 @@ class EngineConfig(BaseModel):
     plugins: list[dict] = []
     """Plugin configurations from deliberator.yml ``plugins:`` key.
     Each dict has ``name``, optional ``package``, and optional ``config``."""
+    step_record: bool = True
+    """Write ``<output>/step-record.json`` (docs/developer-guide/step-record.md)."""
+    step_record_criteria: bool = False
+    """Ask every agent for CITES and CRITERIA blocks. Off by default, so
+    default runs send exactly the prompts they sent before."""
 
 
 # ---------------------------------------------------------------------------
@@ -672,6 +677,14 @@ def parse_config(config_path: Path) -> EngineConfig:
     if not isinstance(validate_templates, bool):
         raise ConfigError("validate_templates must be true or false.")
 
+    # --- Step record ---
+    step_record = raw.get("step_record", True)
+    if not isinstance(step_record, bool):
+        raise ConfigError("step_record must be true or false.")
+    step_record_criteria = raw.get("step_record_criteria", False)
+    if not isinstance(step_record_criteria, bool):
+        raise ConfigError("step_record_criteria must be true or false.")
+
     # --- Provider ---
     provider = raw.get("provider", "anthropic")
     if provider not in VALID_PROVIDERS:
@@ -763,4 +776,6 @@ def parse_config(config_path: Path) -> EngineConfig:
         validate_templates=validate_templates,
         provider=provider,
         plugins=plugins_raw,
+        step_record=step_record,
+        step_record_criteria=step_record_criteria,
     )
