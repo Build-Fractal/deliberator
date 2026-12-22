@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -263,6 +264,27 @@ def _build_agent_overrides(
     return agent_providers, agent_models, agent_timeouts
 
 
+def _by_dispatch_name(
+    overrides: dict[str, dict[str, Any]], pair_names: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Re-key per-agent overrides for cross-review dispatches.
+
+    ``dispatch_phase`` looks overrides up by dispatch name, and a
+    cross-review's is ``reviewer→reviewed``; each one takes the reviewer's
+    provider, model and timeout. *pair_names* holds ``reviewer:reviewed``.
+    """
+    rekeyed: dict[str, dict[str, Any]] = {}
+    for kw, per_agent in overrides.items():
+        mapped = {
+            f"{reviewer}→{reviewed}": per_agent[reviewer]
+            for reviewer, reviewed in (p.split(":", 1) for p in pair_names)
+            if reviewer in per_agent
+        }
+        if mapped:
+            rekeyed[kw] = mapped
+    return rekeyed
+
+
 async def _run_single_round(
     config: EngineConfig,
     provider: AnyProvider,
@@ -281,6 +303,7 @@ async def _run_single_round(
     cancel: CancellationFlag | None = None,
     agent_providers: dict[str, AnyProvider] | None = None,
     agent_models: dict[str, str] | None = None,
+    agent_timeouts: dict[str, int] | None = None,
 ) -> _RoundResult:
     """Execute phases 1-5 for a single round, returning aggregated results.
 
@@ -297,6 +320,8 @@ async def _run_single_round(
         _hetero_kw["agent_providers"] = agent_providers
     if agent_models:
         _hetero_kw["agent_models"] = agent_models
+    if agent_timeouts:
+        _hetero_kw["agent_timeouts"] = agent_timeouts
 
     # Round-aware keyword args for context builders
     round_kw: dict = dict(
@@ -422,7 +447,7 @@ async def _run_single_round(
             provider=provider,
             emitter=emitter,
             phase="cross-review",
-            **_hetero_kw,
+            **_by_dispatch_name(_hetero_kw, pair_names),
         )
         rr.total_dispatches += len(cross_review_pairs)
 
@@ -878,6 +903,7 @@ async def run_pipeline(
             cancel=cancel,
             agent_providers=_agent_providers or None,
             agent_models=_agent_models or None,
+            agent_timeouts=_agent_timeouts or None,
         )
 
         all_written_files.extend(rr.written_files)
