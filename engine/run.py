@@ -122,8 +122,14 @@ async def run_phase1(
     model: str = DEFAULT_MODEL,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     config_path: Path | None = None,
+    run_id: str | None = None,
+    subject_ref: object | None = None,
 ) -> list[Path]:
     """Execute Phase 1 (review) of the deliberation engine.
+
+    Also writes ``<output>/step-record.json`` with the review steps, unless
+    ``config.step_record`` is false. The record's path is not in the
+    returned list, which stays the review files only.
 
     Steps:
         1. Create output directories
@@ -146,9 +152,32 @@ async def run_phase1(
     """
     phase_start = time.monotonic()
 
+    from engine.phases import _build_agent_overrides, _make_step_context
+    from engine.step_record import SubjectRef, mint_run_id, validate_run_id
+
+    rid = validate_run_id(run_id) if run_id is not None else mint_run_id()
+    ref = (
+        SubjectRef.model_validate(subject_ref)
+        if isinstance(subject_ref, dict)
+        else subject_ref
+    )
+
     # (a) Create output directories
     output_mgr = OutputManager(config.output)
     output_mgr.create_phase1_dirs(config.agents, has_arbiter=config.arbiter is not None)
+
+    base_dir = config_path.resolve().parent if config_path else Path.cwd()
+    steps = None
+    if config.step_record:
+        try:
+            _, _models, _ = _build_agent_overrides(config.agents)
+            steps = _make_step_context(
+                config, output_mgr, base_dir, provider, model,
+                {}, _models, emitter, rid, ref,
+            )
+            emitter = steps.timer
+        except Exception:
+            steps = None
 
     # (b) Emit PhaseStarted
     emitter.emit(PhaseStarted(
@@ -167,9 +196,6 @@ async def run_phase1(
 
     template = load_template(templates_dir, config.mode, "review")
 
-    # Compute base_dir for relative path display in inlined files
-    base_dir = config_path.resolve().parent if config_path else Path.cwd()
-
     agent_prompts: list[tuple[str, str]] = []
     for agent in config.agents:
         # Build review context and fill template
@@ -183,6 +209,8 @@ async def run_phase1(
             agent_docs=agent.docs,
             base_dir=base_dir,
         )
+        if steps is not None:
+            prompt = steps.decorate(prompt, "review", agent.name)
         agent_prompts.append((agent.name, prompt))
 
     # (d) Dispatch all agents concurrently
@@ -200,13 +228,27 @@ async def run_phase1(
     success_count = 0
     failure_count = 0
 
+    prompts_by_agent = dict(agent_prompts)
+    docs_by_agent = {a.name: list(a.docs) for a in config.agents}
     for agent_name, response_text, error in results:
+        path = None
         if error is None:
             path = output_mgr.write_agent_output(agent_name, "review", response_text)
             written_paths.append(path)
             success_count += 1
         else:
             failure_count += 1
+        if steps is not None:
+            steps.record(
+                phase="review",
+                dispatch_name=agent_name,
+                agent=agent_name,
+                round_num=1,
+                prompt=prompts_by_agent.get(agent_name),
+                input_files=list(config.target_files) + docs_by_agent.get(agent_name, []),
+                output_path=path,
+                error=error,
+            )
 
     # (f) Emit PhaseCompleted
     phase_duration_ms = int((time.monotonic() - phase_start) * 1000)
@@ -218,6 +260,16 @@ async def run_phase1(
         duration_ms=phase_duration_ms,
         timestamp=datetime.now(timezone.utc),
     ))
+
+    if steps is not None:
+        steps.recorder.write(
+            status="completed" if success_count else "failed",
+            termination_reason=None,
+            rounds_completed=1 if success_count else 0,
+            arbitration_ran=False,
+            error=None if success_count else "every review failed",
+            game_form=steps.game_form,
+        )
 
     return written_paths
 
@@ -233,6 +285,8 @@ async def run_engine(
     model: str | None = None,
     rounds: int | None = None,
     emitter: EventEmitter | None = None,
+    run_id: str | None = None,
+    subject_ref: dict | None = None,
 ) -> list[Path]:
     """Convenience function that parses config, creates provider, and runs the engine.
 
@@ -255,6 +309,9 @@ async def run_engine(
             (default), a simple stderr-printing handler is used.  Pass a
             custom emitter (e.g. a Rich-based progress handler) to control
             how events are displayed.
+        run_id: Optional id for the step record; minted when ``None``.
+        subject_ref: Optional ``{namespace, id, version}`` for the step
+            record. See ``docs/developer-guide/step-record.md``.
 
     Returns:
         List of paths to written output files.
@@ -310,6 +367,8 @@ async def run_engine(
             emitter=emitter,
             model=effective_model,
             config_path=config_path,
+            run_id=run_id,
+            subject_ref=subject_ref,
         )
         return list(result.written_files)
 
@@ -321,6 +380,8 @@ async def run_engine(
             emitter=emitter,
             model=effective_model,
             config_path=config_path,
+            run_id=run_id,
+            subject_ref=subject_ref,
         )
 
     raise ValueError(

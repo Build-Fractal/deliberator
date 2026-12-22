@@ -94,6 +94,7 @@ nav:
     - Building Domains: developer-guide/building-domains.md
     - Building Templates: developer-guide/building-templates.md
     - Game Forms: developer-guide/game-forms.md
+    - Step Record: developer-guide/step-record.md
     - Testing: developer-guide/testing.md
     - Contributing: developer-guide/contributing.md
     - Output Conventions: output-conventions.md
