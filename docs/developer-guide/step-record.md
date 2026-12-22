@@ -134,11 +134,8 @@ One step per dispatch, failed ones included (`status: "failed"`, `error`
 set, `output: null`). Phases: `review`, `cross-review`, `revision`,
 `disputes`, `synthesis`, `arbitration`, `cross-round-synthesis`.
 
-`provider` and `model` on a step are what that dispatch actually used. They
-can differ from the agent's: the dispatch layer looks per-agent overrides up
-by dispatch name, and a cross-review's dispatch name is `reviewer→reviewed`,
-so cross-reviews run on the run's default provider and model even when the
-reviewer has an override (a pre-existing behaviour, recorded as it is).
+`provider` and `model` on a step are what that dispatch actually used. A
+cross-review runs on the reviewer's provider and model.
 
 `responds_to` lists earlier steps whose output was put in front of the agent:
 
@@ -148,10 +145,9 @@ reviewer has an override (a pre-existing behaviour, recorded as it is).
 3. outputs passed as text: a round's synthesis for an arbitration, every
    round's synthesis and inter-round arbitration for the cross-round synthesis.
 
-It records what the pipeline actually did, not what it should have done. In
-particular, until the round-base bug below is fixed, round 2+ disputes and
-synthesis steps list round 1's steps. Round 2+ reviews list no prior
-synthesis because no prompt shows them one (see "Reading the record" below).
+It records what the pipeline actually did, not what it should have done.
+Round 2+ reviews list no prior synthesis because no prompt shows them one
+(see "Reading the record" below).
 
 `inputs.files` are the non-step files given or named (target files, agent
 docs, the arbiter's docs and grounding), each with its SHA-256.
@@ -235,20 +231,13 @@ arbiter said and which steps backed or disputed each criterion; tallying is
 the consumer's job. `criterion_id`, `text`, `kind`, `cites` and `added_by`
 are the fields a consumer needs to rebuild a criterion exactly.
 
-## Reading the record: two pipeline behaviours to know
+## Reading the record: a pipeline behaviour to know
 
-Both are pre-existing; the record shows them as they are.
+It is pre-existing; the record shows it as it is.
 
-- **For cross-reviews, trust the step's `model`, not the agent's.** The
-  cross-review dispatch is named `reviewer→reviewed`
-  (`engine/phases.py:414` on main), and `dispatch_phase` looks per-agent
-  overrides up by dispatch name (`engine/dispatch.py:661`, `:672` for the
-  model, `:681` for the provider). So a seat's `provider`/`model` override
-  does not apply to its cross-reviews; they run on the run's defaults. The
-  agent entry shows the seat's configuration; each step shows what was used.
 - **Round 2+ reviews are not shown the previous round's synthesis.**
   `build_review_context` sets `PRIOR_ROUND_SECTION=""`
-  (`engine/templates.py:299` on main) and no template uses
+  (in `engine/templates.py`) and no template uses
   `PRIOR_SYNTHESIS_PATH` or `PRIOR_ROUND_DIR`, so a later round starts from
   the target files again; only an inter-round arbitration carries over. An
   empty `responds_to` on a round 2 review is accurate, not a gap in the record.
@@ -257,15 +246,3 @@ Both are pre-existing; the record shows them as they are.
 
 Scoring, tallies, votes, graph writes, uploading the record anywhere, and
 writing the v4.2.0 JSON envelopes.
-
-## Known pipeline bug the record exposes (not fixed here)
-
-In rounds ≥ 2, `_run_single_round` in `engine/phases.py` collects the
-disputes phase's prior files with `output_mgr.get_all_final_revision_paths(…)`
-and the synthesis phase's with `get_all_review_paths`,
-`get_all_cross_review_paths`, `get_all_final_revision_paths` and
-`get_all_disputes_paths`, none of which take `round_base`. After round 1 is
-moved, `OutputManager.output_dir` points at `round-1/`, so round 2's disputes
-and synthesis are given round 1's files. Separately, `run_pipeline` builds
-round 2's `prior_synthesis_path` from `get_round_base(1)`, which is the output
-root, not `round-1/`, so it names a file that has just been moved away.

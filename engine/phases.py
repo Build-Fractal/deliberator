@@ -304,11 +304,12 @@ class _StepContext:
         inlined_files: list[Path] | None = None,
         responds_to: list[str] | None = None,
     ) -> str:
-        # The provider and model the dispatch layer actually used: it looks
-        # overrides up by dispatch name, which for cross-reviews is
-        # "reviewer→reviewed", so those fall back to the run's defaults.
-        prov = self.agent_providers.get(dispatch_name, self.provider)
-        model = self.agent_models.get(dispatch_name, self.model)
+        # The provider and model the dispatch layer actually used. Its
+        # overrides are keyed by agent; a cross-review (dispatch name
+        # "reviewer→reviewed") runs on the reviewer's, and the reviewer is
+        # the step's agent.
+        prov = self.agent_providers.get(agent, self.provider)
+        model = self.agent_models.get(agent, self.model)
         self.recorder.add_agent(
             agent,
             role=self.roles.get(agent),
@@ -384,6 +385,27 @@ def _build_agent_overrides(
     return agent_providers, agent_models, agent_timeouts
 
 
+def _by_dispatch_name(
+    overrides: dict[str, dict[str, Any]], pair_names: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Re-key per-agent overrides for cross-review dispatches.
+
+    ``dispatch_phase`` looks overrides up by dispatch name, and a
+    cross-review's is ``reviewer→reviewed``; each one takes the reviewer's
+    provider, model and timeout. *pair_names* holds ``reviewer:reviewed``.
+    """
+    rekeyed: dict[str, dict[str, Any]] = {}
+    for kw, per_agent in overrides.items():
+        mapped = {
+            f"{reviewer}→{reviewed}": per_agent[reviewer]
+            for reviewer, reviewed in (p.split(":", 1) for p in pair_names)
+            if reviewer in per_agent
+        }
+        if mapped:
+            rekeyed[kw] = mapped
+    return rekeyed
+
+
 async def _run_single_round(
     config: EngineConfig,
     provider: AnyProvider,
@@ -403,6 +425,7 @@ async def _run_single_round(
     agent_providers: dict[str, AnyProvider] | None = None,
     agent_models: dict[str, str] | None = None,
     steps: _StepContext | None = None,
+    agent_timeouts: dict[str, int] | None = None,
 ) -> _RoundResult:
     """Execute phases 1-5 for a single round, returning aggregated results.
 
@@ -419,6 +442,8 @@ async def _run_single_round(
         _hetero_kw["agent_providers"] = agent_providers
     if agent_models:
         _hetero_kw["agent_models"] = agent_models
+    if agent_timeouts:
+        _hetero_kw["agent_timeouts"] = agent_timeouts
 
     # Round-aware keyword args for context builders
     round_kw: dict = dict(
@@ -568,7 +593,7 @@ async def _run_single_round(
             provider=provider,
             emitter=emitter,
             phase="cross-review",
-            **_hetero_kw,
+            **_by_dispatch_name(_hetero_kw, pair_names),
         )
         rr.total_dispatches += len(cross_review_pairs)
 
@@ -739,7 +764,7 @@ async def _run_single_round(
         filled = fill_template(disputes_template, disp_context)
 
         prior_files = output_mgr.get_all_final_revision_paths(
-            active_agents, config.iterations
+            active_agents, config.iterations, round_base=round_base
         )
 
         prompt = _assemble_phase_prompt(
@@ -816,12 +841,20 @@ async def _run_single_round(
     filled = fill_template(synthesis_template, synth_context)
 
     prior_files_list: list[Path] = []
-    prior_files_list.extend(output_mgr.get_all_review_paths(active_agents))
-    prior_files_list.extend(output_mgr.get_all_cross_review_paths(active_agents))
     prior_files_list.extend(
-        output_mgr.get_all_final_revision_paths(active_agents, config.iterations)
+        output_mgr.get_all_review_paths(active_agents, round_base=round_base)
     )
-    prior_files_list.extend(output_mgr.get_all_disputes_paths(active_agents))
+    prior_files_list.extend(
+        output_mgr.get_all_cross_review_paths(active_agents, round_base=round_base)
+    )
+    prior_files_list.extend(
+        output_mgr.get_all_final_revision_paths(
+            active_agents, config.iterations, round_base=round_base
+        )
+    )
+    prior_files_list.extend(
+        output_mgr.get_all_disputes_paths(active_agents, round_base=round_base)
+    )
 
     prompt = _assemble_phase_prompt(
         filled_template=filled,
@@ -1230,7 +1263,14 @@ async def _run_pipeline_steps(
         prior_synthesis_path: str | None = None
         prior_round_dir: str | None = None
         if round_num > 1:
-            prior_base = output_mgr.get_round_base(round_num - 1)
+            # Round 1 was moved into round-1/ when round 2 began, and
+            # output_mgr.output_dir now points there; get_round_base(1)
+            # still answers the flat root, where round 1's files no longer are.
+            prior_base = (
+                output_mgr.output_dir
+                if round_num == 2
+                else output_mgr.get_round_base(round_num - 1)
+            )
             prior_synthesis_path = str(
                 output_mgr.get_synthesis_path(round_base=prior_base)
             )
@@ -1254,6 +1294,7 @@ async def _run_pipeline_steps(
             agent_providers=_agent_providers or None,
             agent_models=_agent_models or None,
             steps=steps,
+            agent_timeouts=_agent_timeouts or None,
         )
         if rr.synthesis_step is not None:
             round_synthesis_steps.append(rr.synthesis_step)

@@ -275,11 +275,15 @@ class OutputManager:
     # List helpers (all agents)
     # ------------------------------------------------------------------
 
-    def get_all_review_paths(self, agents: list[str]) -> list[Path]:
+    def get_all_review_paths(
+        self, agents: list[str], *, round_base: Path | None = None
+    ) -> list[Path]:
         """Return review paths for all agents."""
-        return [self.get_review_path(a) for a in agents]
+        return [self.get_review_path(a, round_base=round_base) for a in agents]
 
-    def get_all_cross_review_paths(self, agents: list[str]) -> list[Path]:
+    def get_all_cross_review_paths(
+        self, agents: list[str], *, round_base: Path | None = None
+    ) -> list[Path]:
         """Return all cross-review paths for every reviewer/reviewed pair.
 
         Each agent reviews every other agent, so for N agents this returns
@@ -289,18 +293,25 @@ class OutputManager:
         for reviewer in agents:
             for reviewed in agents:
                 if reviewer != reviewed:
-                    paths.append(self.get_cross_review_path(reviewer, reviewed))
+                    paths.append(
+                        self.get_cross_review_path(reviewer, reviewed, round_base=round_base)
+                    )
         return paths
 
     def get_all_final_revision_paths(
-        self, agents: list[str], iterations: int
+        self, agents: list[str], iterations: int, *, round_base: Path | None = None
     ) -> list[Path]:
         """Return the final revision path for each agent."""
-        return [self.get_final_revision_path(a, iterations) for a in agents]
+        return [
+            self.get_final_revision_path(a, iterations, round_base=round_base)
+            for a in agents
+        ]
 
-    def get_all_disputes_paths(self, agents: list[str]) -> list[Path]:
+    def get_all_disputes_paths(
+        self, agents: list[str], *, round_base: Path | None = None
+    ) -> list[Path]:
         """Return disputes paths for all agents."""
-        return [self.get_disputes_path(a) for a in agents]
+        return [self.get_disputes_path(a, round_base=round_base) for a in agents]
 
     # ------------------------------------------------------------------
     # Generic output path (backward-compatible, delegates to specific helpers)

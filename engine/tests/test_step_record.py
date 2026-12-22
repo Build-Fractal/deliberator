@@ -223,17 +223,24 @@ class TestDefaultRun:
         assert {d["path"].split("/")[-1] for d in by_id["judge"]["docs"]} == {"grounding.md"}
 
     def test_steps_carry_the_model_actually_dispatched(self, tmp_path: Path) -> None:
-        # The dispatch layer looks overrides up by dispatch name; a
-        # cross-review's is "reviewer→reviewed", so it gets the run's model.
+        # A cross-review runs on the reviewer's model; the record must say so.
         agents = [
             AgentConfig(name="alice", prompt="a", agent_model="model-x"),
             AgentConfig(name="bob", prompt="b"),
         ]
-        result = _run(_config(tmp_path, agents=agents), MockExecutionProvider(), model="model-run")
+        provider = MockExecutionProvider()
+        result = _run(_config(tmp_path, agents=agents), provider, model="model-run")
         steps = {s["id"].split("/", 1)[1]: s for s in _load(result.step_record_path)["steps"]}
         assert steps["r1/review/alice"]["model"] == "model-x"
         assert steps["r1/review/bob"]["model"] == "model-run"
-        assert steps["r1/cross-review/i1/alice/bob"]["model"] == "model-run"
+        assert steps["r1/cross-review/i1/alice/bob"]["model"] == "model-x"
+        assert steps["r1/cross-review/i1/bob/alice"]["model"] == "model-run"
+        dispatched = {
+            c.metadata["agent_name"]: c.metadata["model"]
+            for c in provider.calls
+            if c.metadata.get("phase") == "cross-review"
+        }
+        assert dispatched == {"alice→bob": "model-x", "bob→alice": "model-run"}
 
     def test_no_absolute_paths_in_record(self, tmp_path: Path) -> None:
         result = _run(_config(tmp_path), MockExecutionProvider())
@@ -409,14 +416,17 @@ class TestRounds:
             assert (tmp_path / "out" / step["output"]["path"]).exists()
         assert record["outcome"]["rounds_completed"] == 2
 
-    def test_record_shows_round_two_given_round_one_files(self, tmp_path: Path) -> None:
-        # Pre-existing pipeline behaviour, recorded as it is: round 2's
-        # disputes and synthesis are given round 1's files.
+    def test_record_shows_round_two_given_its_own_files(self, tmp_path: Path) -> None:
+        # Round 2's disputes and synthesis are given round 2's files.
         config = _config(tmp_path, mode="red-blue", rounds=2)
         result = _run(config, MockExecutionProvider(response_fn=_blocks), run_id="b")
         steps = {s["id"]: s for s in _load(result.step_record_path)["steps"]}
-        assert "b/r1/revision/i1/alice" in steps["b/r2/disputes/alice"]["responds_to"]
-        assert "b/r1/review/alice" in steps["b/r2/synthesis"]["responds_to"]
+        disputes = steps["b/r2/disputes/alice"]["responds_to"]
+        assert "b/r2/revision/i1/alice" in disputes
+        assert not any(r.startswith("b/r1/") for r in disputes)
+        synthesis = steps["b/r2/synthesis"]["responds_to"]
+        assert "b/r2/review/alice" in synthesis
+        assert not any(r.startswith("b/r1/") for r in synthesis)
 
     def test_inter_round_arbitration_is_recorded(self, tmp_path: Path) -> None:
         grounding = tmp_path / "grounding.md"
