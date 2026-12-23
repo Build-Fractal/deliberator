@@ -7,6 +7,7 @@ All names, plans and criteria here are made up.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,10 +23,14 @@ from engine.phases import PipelineError, run_pipeline
 from engine.run import run_phase1
 from engine.step_record import (
     SCHEMA_PATH,
+    SCHEMA_V1_PATH,
     StepRecorder,
     criteria_instructions,
     mint_run_id,
+    read_record,
+    split_cite,
     step_id,
+    upgrade_record,
     validate_run_id,
 )
 
@@ -86,10 +91,19 @@ def _blocks(task: ExecutionTask) -> str:
     agent = task.metadata["agent_name"]
     phase = task.metadata["phase"]
     lines = [f"{phase} by {agent}", "### Disputed Risks", "**[R-1]:** example risk", ""]
-    lines += ["<<<CITES_BEGIN>>>", "- plan.md#launch", "<<<CITES_END>>>", ""]
+    lines += [
+        "<<<CITES_BEGIN>>>",
+        "- plan.md#launch @ the second paragraph",
+        "- https://example.org/standard-123",
+        "<<<CITES_END>>>",
+        "",
+    ]
     lines.append("<<<CRITERIA_BEGIN>>>")
     if phase == "review" and agent == "alice":
-        lines.append("- alice-K1 must: The plan names a launch owner. [cites: plan.md#launch]")
+        lines.append(
+            "- alice-K1 must: The plan names a launch owner."
+            " [cites: plan.md#launch @ the second paragraph]"
+        )
         lines.append("- alice-K1 status: required")  # ignored: reviews cannot set a status
     if phase == "review" and agent == "bob":
         lines.append("- bob-K1 must_not: The plan depends on one supplier.")
@@ -319,20 +333,42 @@ class TestPrompts:
 
 class TestCriteria:
     def _record(self, tmp_path: Path, **kw: object) -> dict:
+        kw.setdefault("step_record_sources", [{"ref": "plan.md", "rights": "tier-b"}])
         config = _config(tmp_path, arbiter=True, step_record_criteria=True, **kw)
         result = _run(config, MockExecutionProvider(response_fn=_blocks), run_id="c")
         return _load(result.step_record_path)
 
     def test_cites_are_read_from_the_block(self, tmp_path: Path) -> None:
         record = self._record(tmp_path)
-        assert all(s["cites"] == ["plan.md#launch"] for s in record["steps"])
+        expected = [
+            {
+                "ref": "plan.md#launch",
+                "locator": "the second paragraph",
+                "rights": "tier-b",
+                "hash": None,
+            },
+            {
+                "ref": "https://example.org/standard-123",
+                "locator": None,
+                "rights": None,
+                "hash": None,
+            },
+        ]
+        assert all(s["cites"] == expected for s in record["steps"])
 
     def test_criteria_support_dispute_and_status(self, tmp_path: Path) -> None:
         record = self._record(tmp_path)
         by_key = {(c["criterion_id"], c["text"]): c for c in record["criteria"]}
         k1 = by_key[("alice-K1", "The plan names a launch owner.")]
         assert k1["kind"] == "must"
-        assert k1["cites"] == ["plan.md#launch"]
+        assert k1["cites"] == [
+            {
+                "ref": "plan.md#launch",
+                "locator": "the second paragraph",
+                "rights": "tier-b",
+                "hash": None,
+            }
+        ]
         assert k1["added_by"] == "alice"
         assert k1["added_in"] == "c/r1/review/alice"
         assert k1["supported_by"] == ["c/r1/cross-review/i1/bob/alice"]
@@ -396,6 +432,126 @@ class TestCriteria:
 # ---------------------------------------------------------------------------
 # Rounds, arbitration, failure
 # ---------------------------------------------------------------------------
+
+
+class TestCites:
+    def _recorder(self, tmp_path: Path, sources: list | None = None) -> StepRecorder:
+        (tmp_path / "out").mkdir(parents=True, exist_ok=True)
+        return StepRecorder(
+            root=tmp_path / "out",
+            base_dir=tmp_path,
+            mode="cooperative",
+            run_id="t",
+            subject_ref=None,
+            config_summary={},
+            subject_files=[],
+            engine_version="0",
+            sources=sources,
+        )
+
+    def _cites_of(self, tmp_path: Path, block: list[str], sources: list | None = None) -> list:
+        rec = self._recorder(tmp_path, sources)
+        out = tmp_path / "out" / "a.md"
+        out.write_text(
+            "answer\n<<<CITES_BEGIN>>>\n" + "".join(f"- {b}\n" for b in block) + "<<<CITES_END>>>\n",
+            encoding="utf-8",
+        )
+        rec.record(phase="review", agent="a", round_num=1, prompt="p", output_path=out)
+        return rec.steps[0]["cites"]
+
+    def test_split_cite_keeps_the_ref_whole(self) -> None:
+        assert split_cite("notes/a.md#s2 @ chunk 7") == {"ref": "notes/a.md#s2", "locator": "chunk 7"}
+        assert split_cite("mailto:x@example.org") == {"ref": "mailto:x@example.org", "locator": None}
+        assert split_cite("a.md @ ") == {"ref": "a.md", "locator": None}
+        assert split_cite("a.md @") == {"ref": "a.md", "locator": None}
+        assert split_cite(" @ only a locator") is None
+
+    def test_local_file_is_hashed_and_urls_are_not(self, tmp_path: Path) -> None:
+        src = tmp_path / "notes" / "a.md"
+        src.parent.mkdir()
+        src.write_text("Made-up source text.\n", encoding="utf-8")
+        digest = hashlib.sha256(src.read_bytes()).hexdigest()
+        cites = self._cites_of(
+            tmp_path,
+            ["notes/a.md#s2 @ chunk 7", str(src), "https://example.org/a.md", "notes/missing.md"],
+        )
+        assert [c["hash"] for c in cites] == [digest, digest, None, None]
+
+    def test_rights_come_from_the_callers_sources(self, tmp_path: Path) -> None:
+        sources = [
+            {"ref": "notes/a.md", "rights": "tier-a"},
+            {"ref": "notes/a.md#s3", "rights": "tier-c"},
+            {"ref": "https://example.org/std", "rights": None},
+        ]
+        cites = self._cites_of(
+            tmp_path,
+            ["notes/a.md#s2", "notes/a.md#s3", "notes/a.md", "https://example.org/std", "other.md"],
+            sources,
+        )
+        assert [c["rights"] for c in cites] == ["tier-a", "tier-c", "tier-a", None, None]
+
+    def test_same_ref_and_locator_are_kept_once(self, tmp_path: Path) -> None:
+        cites = self._cites_of(tmp_path, ["a.md @ x", "a.md @ x", "a.md @ y", "a.md"])
+        assert [(c["ref"], c["locator"]) for c in cites] == [
+            ("a.md", "x"),
+            ("a.md", "y"),
+            ("a.md", None),
+        ]
+
+    def test_sources_config_is_validated(self, tmp_path: Path) -> None:
+        from engine.config import ConfigError, _parse_step_record_sources
+
+        assert _parse_step_record_sources([{"ref": "a.md"}]) == [{"ref": "a.md", "rights": None}]
+        for bad in (
+            "a.md",
+            [{"rights": "x"}],
+            [{"ref": " "}],
+            [{"ref": "a.md", "rights": 3}],
+            [{"ref": "a.md", "tier": "x"}],
+            [{"ref": "a.md"}, {"ref": "a.md"}],
+        ):
+            with pytest.raises(ConfigError):
+                _parse_step_record_sources(bad)
+
+
+class TestVersionOne:
+    V1 = {
+        "record_type": "deliberator.step-record",
+        "schema_version": "1.0.0",
+        "steps": [{"id": "x/r1/review/a", "cites": ["plan.md#launch"]}],
+        "criteria": [{"criterion_id": "a-K1", "cites": ["plan.md", ""]}],
+    }
+
+    def test_v1_cites_become_objects(self) -> None:
+        up = upgrade_record(self.V1)
+        assert up["schema_version"] == "2.0.0"
+        assert up["steps"][0]["cites"] == [
+            {"ref": "plan.md#launch", "locator": None, "rights": None, "hash": None}
+        ]
+        assert up["criteria"][0]["cites"] == [
+            {"ref": "plan.md", "locator": None, "rights": None, "hash": None}
+        ]
+        assert self.V1["steps"][0]["cites"] == ["plan.md#launch"]  # input untouched
+
+    def test_a_real_v1_record_reads_as_valid_v2(self, tmp_path: Path) -> None:
+        # Write a full record, turn it back into v1, and read it again.
+        config = _config(tmp_path, arbiter=True, step_record_criteria=True)
+        result = _run(config, MockExecutionProvider(response_fn=_blocks), run_id="v")
+        record = _load(result.step_record_path)
+        v1 = json.loads(json.dumps(record))
+        v1["schema_version"] = "1.0.0"
+        for item in v1["steps"] + v1["criteria"]:
+            item["cites"] = [c["ref"] for c in item["cites"]]
+        jsonschema.validate(v1, json.loads(SCHEMA_V1_PATH.read_text(encoding="utf-8")))
+        path = tmp_path / "old.json"
+        path.write_text(json.dumps(v1), encoding="utf-8")
+        jsonschema.validate(read_record(path), SCHEMA)
+
+    def test_unknown_versions_are_refused(self) -> None:
+        with pytest.raises(ValueError):
+            upgrade_record({"record_type": "deliberator.step-record", "schema_version": "3.0.0"})
+        with pytest.raises(ValueError):
+            upgrade_record({"record_type": "something-else", "schema_version": "2.0.0"})
 
 
 class TestRounds:

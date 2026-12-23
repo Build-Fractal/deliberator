@@ -113,6 +113,10 @@ class EngineConfig(BaseModel):
     step_record_criteria: bool = False
     """Ask every agent for CITES and CRITERIA blocks. Off by default, so
     default runs send exactly the prompts they sent before."""
+    step_record_sources: list[dict[str, str | None]] = []
+    """Sources agents may cite, each ``{ref, rights}``. The step record
+    copies a source's ``rights`` onto every cite of it; the engine never
+    interprets either value."""
 
 
 # ---------------------------------------------------------------------------
@@ -684,6 +688,7 @@ def parse_config(config_path: Path) -> EngineConfig:
     step_record_criteria = raw.get("step_record_criteria", False)
     if not isinstance(step_record_criteria, bool):
         raise ConfigError("step_record_criteria must be true or false.")
+    step_record_sources = _parse_step_record_sources(raw.get("step_record_sources", []))
 
     # --- Provider ---
     provider = raw.get("provider", "anthropic")
@@ -778,4 +783,34 @@ def parse_config(config_path: Path) -> EngineConfig:
         plugins=plugins_raw,
         step_record=step_record,
         step_record_criteria=step_record_criteria,
+        step_record_sources=step_record_sources,
     )
+
+
+def _parse_step_record_sources(raw: Any) -> list[dict[str, str | None]]:
+    """Validate ``step_record_sources``: a list of ``{ref, rights?}``."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("step_record_sources must be a list.")
+    sources: list[dict[str, str | None]] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ConfigError(f"step_record_sources[{i}] must be a mapping with 'ref'.")
+        extra = set(item) - {"ref", "rights"}
+        if extra:
+            raise ConfigError(
+                f"step_record_sources[{i}] has unknown keys: {', '.join(sorted(extra))}."
+            )
+        ref = item.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise ConfigError(f"step_record_sources[{i}].ref must be a non-empty string.")
+        rights = item.get("rights")
+        if rights is not None and not isinstance(rights, str):
+            raise ConfigError(f"step_record_sources[{i}].rights must be a string.")
+        if ref in seen:
+            raise ConfigError(f"step_record_sources lists '{ref}' twice.")
+        seen.add(ref)
+        sources.append({"ref": ref, "rights": rights})
+    return sources

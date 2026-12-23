@@ -1,7 +1,8 @@
 """The step record: one JSON file per run saying who did what, in answer to what.
 
 See ``docs/developer-guide/step-record.md`` for the format and
-``engine/schema/step-record/v1.schema.json`` for its JSON Schema.
+``engine/schema/step-record/v2.schema.json`` for its JSON Schema.
+:func:`read_record` also reads version 1 records.
 
 The engine fills a :class:`StepRecorder` as the pipeline dispatches, and
 writes ``<output>/step-record.json`` once when the run ends, however it ends.
@@ -30,10 +31,12 @@ from engine.schema.slot_parser import parse_slots
 logger = logging.getLogger("deliberator.step_record")
 
 RECORD_TYPE = "deliberator.step-record"
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "2.0.0"
 RECORD_FILENAME = "step-record.json"
 
-SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "step-record" / "v1.schema.json"
+_SCHEMA_DIR = Path(__file__).resolve().parent / "schema" / "step-record"
+SCHEMA_PATH = _SCHEMA_DIR / "v2.schema.json"
+SCHEMA_V1_PATH = _SCHEMA_DIR / "v1.schema.json"
 
 Phase = Literal[
     "review",
@@ -62,6 +65,9 @@ _CRITERION_LINE_RE = re.compile(
     r"(?P<verb>must_not|must|support|dispute|status)\b\s*:?\s*(?P<rest>.*)$"
 )
 _CITES_SUFFIX_RE = re.compile(r"\s*\[cites:\s*(?P<refs>[^\]]*)\]\s*$")
+# "<ref> @ <locator>": the locator says where in the source (a section, a
+# chunk id, a span or a short quote). The spaces keep "@" inside URLs whole.
+_LOCATOR_SEP = " @ "
 
 _SLOT_SCHEMA: dict[str, Literal["string", "list"]] = {"CITES": "list", "CRITERIA": "list"}
 
@@ -153,14 +159,16 @@ def criteria_instructions(phase: str, agent: str) -> str:
         "End your answer with the two blocks below, exactly as shown. They are read by a",
         "machine, so keep the markers on their own lines and one item per line.",
         "",
-        "Sources you relied on (file paths with an optional #section, or URLs):",
+        "Sources you relied on (file paths or URLs), each optionally followed by",
+        '" @ " and where in it (a section, a chunk id or a short quote):',
         "<<<CITES_BEGIN>>>",
+        "- <reference> @ <where in it>",
         "- <reference>",
         "<<<CITES_END>>>",
         "",
         "Criteria: things a good answer must, or must not, do.",
         "<<<CRITERIA_BEGIN>>>",
-        f"- {agent}-K1 must: <what a good answer must do> [cites: <reference>, <reference>]",
+        f"- {agent}-K1 must: <what a good answer must do> [cites: <reference> @ <where>, <reference>]",
         f"- {agent}-K2 must_not: <what a good answer must not do>",
         "- <criterion id> support: <why you back it>",
         "- <criterion id> dispute: <why you object>",
@@ -184,6 +192,22 @@ def criteria_instructions(phase: str, agent: str) -> str:
 # ---------------------------------------------------------------------------
 # Recorder
 # ---------------------------------------------------------------------------
+
+
+def split_cite(text: str) -> dict[str, str | None] | None:
+    """Split an agent's cite into ``ref`` and ``locator``; None if it has no ref.
+
+    Both stay opaque: the ref is kept exactly as written (``#section`` and
+    all), and the locator is whatever follows the first `` @ ``.
+    """
+    ref, sep, locator = text.partition(_LOCATOR_SEP)
+    ref = ref.strip()
+    if not sep and ref.endswith(" @"):  # "<ref> @" with the locator left blank
+        ref = ref[:-2].rstrip()
+    if not ref:
+        return None
+    loc = locator.strip() if sep else ""
+    return {"ref": ref, "locator": loc or None}
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -226,7 +250,7 @@ class _Criterion:
             "criterion_id": self.criterion_id,
             "text": self.text,
             "kind": self.kind,
-            "cites": list(self.cites),
+            "cites": [dict(c) for c in self.cites],
             "added_by": self.added_by,
             "added_in": self.added_in,
             "text_sha256": self.text_sha256,
@@ -250,6 +274,8 @@ class StepRecorder:
         config_summary: ``iterations``, ``rounds``, ``stagnation``, ``arbiter``.
         subject_files: The target files.
         engine_version: The engine's version string.
+        sources: The caller's allowed sources, ``{ref, rights}`` each; a
+            cite of one carries its ``rights``.
     """
 
     def __init__(
@@ -263,6 +289,7 @@ class StepRecorder:
         config_summary: dict[str, Any],
         subject_files: list[Path],
         engine_version: str,
+        sources: list[dict[str, str | None]] | None = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.base_dir = Path(base_dir).resolve()
@@ -283,6 +310,9 @@ class StepRecorder:
         self._output_abs: dict[str, Path] = {}
         self._criteria: list[_Criterion] = []
         self._current: dict[str, _Criterion] = {}
+        self._rights: dict[str, str | None] = {
+            str(src["ref"]): src.get("rights") for src in (sources or [])
+        }
 
     # -- paths and hashes ------------------------------------------------
 
@@ -312,6 +342,53 @@ class StepRecorder:
 
     def _file_ref(self, path: Path) -> dict[str, Any]:
         return {"path": self._rel_input(path), "sha256": self._hash_file(path)}
+
+    # -- cites -------------------------------------------------------------
+
+    def _source_hash(self, ref: str) -> str | None:
+        """SHA-256 of the cited file as it is now, when *ref* names a local file."""
+        bare = ref.split("#", 1)[0].strip()
+        if not bare or "://" in bare:
+            return None
+        p = Path(bare).expanduser()
+        candidates = [p] if p.is_absolute() else [self.base_dir / p, self.root / p]
+        for c in candidates:
+            try:
+                if c.is_file():
+                    return self._hash_file(c)
+            except OSError:
+                continue
+        return None
+
+    def _cite(self, text: str) -> dict[str, Any] | None:
+        parts = split_cite(text)
+        if parts is None:
+            return None
+        ref = str(parts["ref"])
+        bare = ref.split("#", 1)[0]
+        if ref in self._rights:
+            rights = self._rights[ref]
+        else:
+            rights = self._rights.get(bare)
+        return {
+            "ref": ref,
+            "locator": parts["locator"],
+            "rights": rights,
+            "hash": self._source_hash(ref),
+        }
+
+    def _cites(self, items: list[str]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[str, str | None]] = set()
+        for item in items:
+            cite = self._cite(item) if item else None
+            if cite is None:
+                continue
+            key = (cite["ref"], cite["locator"])
+            if key not in seen:
+                seen.add(key)
+                out.append(cite)
+        return out
 
     # -- agents ------------------------------------------------------------
 
@@ -443,13 +520,13 @@ class StepRecorder:
             self._by_path[abs_out] = sid
             self._output_abs[sid] = abs_out
 
-        cites: list[str] = []
+        cites: list[dict[str, Any]] = []
         criteria_lines: list[str] = []
         if text:
             parsed = parse_slots(text, _SLOT_SCHEMA)
             raw_cites = parsed.slots.get("CITES", [])
             raw_criteria = parsed.slots.get("CRITERIA", [])
-            cites = _dedupe([c for c in (raw_cites if isinstance(raw_cites, list) else []) if c])
+            cites = self._cites(raw_cites if isinstance(raw_cites, list) else [])
             criteria_lines = raw_criteria if isinstance(raw_criteria, list) else []
 
         step = {
@@ -538,7 +615,7 @@ class StepRecorder:
                 criterion_id=cid,
                 text=rest,
                 kind=verb,
-                cites=_dedupe(refs),
+                cites=self._cites(refs),
                 added_by=agent,
                 added_in=sid,
                 text_sha256=digest,
@@ -653,3 +730,42 @@ def game_form_for(mode: str, schema_root: Path | None) -> str | None:
         return form if isinstance(form, str) else None
     except Exception:
         return None
+
+
+def upgrade_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Return *record* in the current (version 2) shape.
+
+    A version 1 record's cites are plain reference strings; each becomes
+    ``{"ref": <string>, "locator": null, "rights": null, "hash": null}``.
+    Nothing else differs. A version 2 record is returned unchanged.
+
+    Raises:
+        ValueError: not a step record, or a major version this code does not know.
+    """
+    if record.get("record_type") != RECORD_TYPE:
+        raise ValueError("not a deliberator step record")
+    major = str(record.get("schema_version", "")).split(".", 1)[0]
+    if major == "2":
+        return record
+    if major != "1":
+        raise ValueError(f"unknown step record version {record.get('schema_version')!r}")
+
+    def _up(cites: Any) -> list[dict[str, Any]]:
+        return [
+            {"ref": c, "locator": None, "rights": None, "hash": None}
+            for c in (cites or [])
+            if isinstance(c, str) and c
+        ]
+
+    out = json.loads(json.dumps(record))
+    out["schema_version"] = SCHEMA_VERSION
+    for step in out.get("steps", []):
+        step["cites"] = _up(step.get("cites"))
+    for crit in out.get("criteria", []):
+        crit["cites"] = _up(crit.get("cites"))
+    return out
+
+
+def read_record(path: Path) -> dict[str, Any]:
+    """Read a step record of version 1 or 2, returned in the version 2 shape."""
+    return upgrade_record(json.loads(Path(path).read_text(encoding="utf-8")))

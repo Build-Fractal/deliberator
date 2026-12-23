@@ -1,7 +1,7 @@
 # Step record
 
 Code: `engine/step_record.py`, wired in `engine/phases.py` and `engine/run.py`.
-Schema: `engine/schema/step-record/v1.schema.json` (kept out of
+Schema: `engine/schema/step-record/v2.schema.json` (kept out of
 `engine/schema/v1/`, which holds the per-output envelopes and has its own
 version-bump check). Tests: `engine/tests/test_step_record.py`.
 
@@ -37,6 +37,9 @@ the review steps only.
 ```yaml
 step_record: true            # default: write the record
 step_record_criteria: false  # default: do not ask agents for CITES / CRITERIA blocks
+step_record_sources:         # optional: sources agents may cite, with a rights tier
+  - { ref: notes/standard.md, rights: tier-a }
+  - { ref: "https://example.org/standard-123", rights: tier-b }
 ```
 
 With `step_record_criteria` off (the default), every prompt is byte for byte
@@ -75,7 +78,7 @@ A made-up example, shortened:
 ```jsonc
 {
   "record_type": "deliberator.step-record",
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
   "run_id": "dlb-example-001",
   "engine_version": "0.4.0",
   "mode": "red-blue",
@@ -99,14 +102,17 @@ A made-up example, shortened:
       "responds_to": [],
       "inputs": { "files": [ { "path": "plan.md", "sha256": "…" } ], "prompt_sha256": "…" },
       "output": { "path": "alice/review.md", "sha256": "…", "bytes": 412 },
-      "status": "ok", "error": null, "cites": [ "plan.md#launch" ] },
+      "status": "ok", "error": null,
+      "cites": [ { "ref": "plan.md#launch", "locator": "the second paragraph",
+                   "rights": "tier-a", "hash": "…" } ] },
     { "id": "dlb-example-001/r1/cross-review/i1/bob/alice", "phase": "cross-review",
       "agent": "bob", "target_agent": "alice",
       "responds_to": [ "dlb-example-001/r1/review/alice", "dlb-example-001/r1/review/bob" ], "…": "…" }
   ],
   "criteria": [
     { "criterion_id": "alice-K1", "text": "The plan names a launch owner.", "kind": "must",
-      "cites": [ "plan.md#launch" ], "added_by": "alice",
+      "cites": [ { "ref": "plan.md#launch", "locator": "the second paragraph",
+                   "rights": "tier-a", "hash": "…" } ], "added_by": "alice",
       "added_in": "dlb-example-001/r1/review/alice", "text_sha256": "…", "supersedes": null,
       "supported_by": [ "dlb-example-001/r1/cross-review/i1/bob/alice" ], "disputed_by": [],
       "status": "required", "status_from": "dlb-example-001/r1/synthesis" }
@@ -188,12 +194,36 @@ with `engine/schema/slot_parser.py`:
 
 ```
 <<<CITES_BEGIN>>>
-- plan.md#launch
+- plan.md#launch @ the second paragraph
 - https://example.org/standard-123
 <<<CITES_END>>>
 ```
 
 No block, empty list. The files the step was given are in `inputs.files`.
+
+Each cite is an object, the same shape on steps and on criteria:
+
+| Field | What it holds |
+|---|---|
+| `ref` | The reference exactly as the agent wrote it, `#section` and all. Never parsed or rewritten. |
+| `locator` | Where in the source: what follows the first ` @ ` (a section, chunk id, span or short quote). `null` when there is none. |
+| `rights` | Copied from the caller's `step_record_sources` entry whose `ref` equals the cite's, or equals it without its `#section`. `null` when the source is not listed or its entry has no rights. The engine never interprets it. |
+| `hash` | SHA-256 of the cited file at run time, when `ref` (without `#section`) names a local file: absolute, or relative to the config directory or the output root. `null` for URLs and for files not found. |
+
+A step's cites with the same `ref` and `locator` are kept once. In a
+criterion's inline `[cites: …]`, cites are separated by commas, so a locator
+there cannot contain a comma or `]`; the CITES block has no such limit.
+
+`hash` and `rights` describe the source when the run happened. A consumer
+that keys a criterion by its cites should use `ref` and `locator`.
+
+### Versions
+
+Version 2 changed only `cites`: in version 1 each cite was a plain reference
+string. `engine/schema/step-record/v1.schema.json` is kept, and
+`read_record(path)` in `engine/step_record.py` reads either version and
+returns the version 2 shape (a version 1 cite becomes `{ref}` with the other
+fields `null`). No known consumer reads version 1 records yet.
 
 ### Criteria
 
@@ -203,7 +233,7 @@ state them in a block, one per line:
 
 ```
 <<<CRITERIA_BEGIN>>>
-- alice-K1 must: The plan names a launch owner. [cites: plan.md#launch]
+- alice-K1 must: The plan names a launch owner. [cites: plan.md#launch @ the second paragraph]
 - alice-K2 must_not: The plan depends on one supplier.
 - bob-K1 support: clear enough to check
 - bob-K3 dispute: not checkable

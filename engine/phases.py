@@ -972,6 +972,7 @@ def _make_step_context(
         },
         subject_files=list(config.target_files),
         engine_version=engine_version,
+        sources=list(config.step_record_sources),
     )
     for agent in config.agents:
         recorder.add_agent(
