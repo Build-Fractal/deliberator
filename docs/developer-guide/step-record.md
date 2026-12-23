@@ -146,8 +146,8 @@ cross-review runs on the reviewer's provider and model.
    round's synthesis and inter-round arbitration for the cross-round synthesis.
 
 It records what the pipeline actually did, not what it should have done.
-Round 2+ reviews list no prior synthesis because no prompt shows them one
-(see "Reading the record" below).
+A round 2+ review lists the previous round's synthesis, which its prompt
+carries.
 
 `inputs.files` are the non-step files given or named (target files, agent
 docs, the arbiter's docs and grounding), each with its SHA-256.
@@ -230,17 +230,6 @@ state them in a block, one per line:
 arbiter said and which steps backed or disputed each criterion; tallying is
 the consumer's job. `criterion_id`, `text`, `kind`, `cites` and `added_by`
 are the fields a consumer needs to rebuild a criterion exactly.
-
-## Reading the record: a pipeline behaviour to know
-
-It is pre-existing; the record shows it as it is.
-
-- **Round 2+ reviews are not shown the previous round's synthesis.**
-  `build_review_context` sets `PRIOR_ROUND_SECTION=""`
-  (in `engine/templates.py`) and no template uses
-  `PRIOR_SYNTHESIS_PATH` or `PRIOR_ROUND_DIR`, so a later round starts from
-  the target files again; only an inter-round arbitration carries over. An
-  empty `responds_to` on a round 2 review is accurate, not a gap in the record.
 
 ## Not in scope
 

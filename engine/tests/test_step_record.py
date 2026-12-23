@@ -428,6 +428,13 @@ class TestRounds:
         assert "b/r2/review/alice" in synthesis
         assert not any(r.startswith("b/r1/") for r in synthesis)
 
+    def test_round_two_reviews_respond_to_round_one_synthesis(self, tmp_path: Path) -> None:
+        config = _config(tmp_path, mode="red-blue", rounds=2)
+        result = _run(config, MockExecutionProvider(response_fn=_blocks), run_id="p")
+        steps = {s["id"]: s for s in _load(result.step_record_path)["steps"]}
+        assert "p/r1/synthesis" in steps["p/r2/review/alice"]["responds_to"]
+        assert steps["p/r1/review/alice"]["responds_to"] == []
+
     def test_inter_round_arbitration_is_recorded(self, tmp_path: Path) -> None:
         grounding = tmp_path / "grounding.md"
         config = _config(tmp_path, mode="red-blue", rounds=2).model_copy(

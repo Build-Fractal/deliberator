@@ -252,6 +252,44 @@ def _format_prior_arbitration_section(prior_arbitration_path: Path | None) -> st
     return f"## Prior arbitration\n\n{content.strip()}\n"
 
 
+def _format_prior_round_section(
+    round: int,
+    max_rounds: int,
+    prior_synthesis_path: str | None,
+    prior_round_dir: str | None,
+) -> str:
+    """Format the PRIOR_ROUND_SECTION block for round 2+ review templates.
+
+    Inlines the previous round's synthesis, with its path, so a later round
+    builds on where the last one ended instead of starting from the target
+    files again. Returns ``""`` on round 1 or when the synthesis file is
+    missing or unreadable.
+    """
+    if round <= 1 or not prior_synthesis_path:
+        return ""
+    path = Path(prior_synthesis_path)
+    try:
+        if not path.is_file():
+            return ""
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    lines = [
+        f"## Prior round: synthesis of round {round - 1}",
+        "",
+        f"This is round {round} of {max_rounds}. Round {round - 1} ended with the "
+        "synthesis below. Build on it: say where you still agree, where your "
+        "position has changed, and what remains unresolved.",
+        "",
+        f"--- FILE: {path} ---",
+        content.strip(),
+        "--- END FILE ---",
+    ]
+    if prior_round_dir:
+        lines += ["", f"Round {round - 1}'s full outputs are in {prior_round_dir}."]
+    return "\n".join(lines) + "\n"
+
+
 def build_review_context(
     config: EngineConfig,
     agent: AgentConfig,
@@ -265,7 +303,8 @@ def build_review_context(
     """Construct a ``ReviewContext`` for Phase 1 review templates.
 
     Builds the context from the engine config and agent definition.
-    For single-round (S01), prior sections are empty strings.
+    On round 1 the prior sections are empty strings; from round 2 on,
+    PRIOR_ROUND_SECTION carries the previous round's synthesis.
 
     Args:
         config: The parsed engine configuration.
@@ -296,7 +335,9 @@ def build_review_context(
         AGENT_DOCS=agent.docs,
         MODE=config.mode,
         PRIOR_FILES_SECTION="",
-        PRIOR_ROUND_SECTION="",
+        PRIOR_ROUND_SECTION=_format_prior_round_section(
+            round, config.rounds, prior_synthesis_path, prior_round_dir
+        ),
         PRIOR_ARBITRATION_SECTION=prior_arbitration_section,
         ROUND=round,
         MAX_ROUNDS=config.rounds,
